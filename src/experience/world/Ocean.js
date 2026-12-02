@@ -1,74 +1,109 @@
 import * as THREE from 'three';
+import WaveModel from './ocean/WaveModel.js';
+import { createOceanMaterial } from './ocean/OceanMaterial.js';
+
+const OCEAN_SIZE = 240;
+const OCEAN_SEGMENTS = 128;
 
 /**
- * Calm Aqua Splash (#85CED1) ocean surface.
+ * Calm, animated Aqua Splash (#85CED1) stylized ocean surface.
  *
- * Modularized so the base PlaneGeometry + MeshStandardMaterial can be swapped
- * cleanly for `norio/three-stylized-water` (custom shader/animated ripples)
- * in a later phase without changing World, Boat, or Camera contracts.
+ * Uses a vertex-snapped plane around the boat and a shared WaveModel
+ * so CPU buoyancy queries and GPU wave displacement match 1:1.
  */
 export default class Ocean {
   /**
    * @param {import('../Experience.js').default} experience
+   * @param {object} [options]
+   * @param {THREE.Vector3} [options.sunDirection]
    */
-  constructor(experience) {
+  constructor(experience, options = {}) {
     this.experience = experience;
     this.scene = experience.scene;
+    this._gridStep = OCEAN_SIZE / OCEAN_SEGMENTS;
 
-    this.geometry = this._createGeometry();
-    this.material = this._createMaterial();
-    this.mesh = this._createMesh(this.geometry, this.material);
+    this.waveModel = new WaveModel();
+
+    const fog = this.scene?.fog;
+    const sunDirection =
+      options.sunDirection ?? new THREE.Vector3(14, 24, 12).normalize();
+
+    this.geometry = new THREE.PlaneGeometry(
+      OCEAN_SIZE,
+      OCEAN_SIZE,
+      OCEAN_SEGMENTS,
+      OCEAN_SEGMENTS
+    );
+    this.material = createOceanMaterial({
+      waveModel: this.waveModel,
+      sunDirection,
+      fogColor: fog?.color ?? '#85CED1',
+      fogNear: fog?.near ?? 35,
+      fogFar: fog?.far ?? 110,
+    });
+
+    this.mesh = new THREE.Mesh(this.geometry, this.material);
+    this.mesh.rotation.x = -Math.PI / 2;
+    this.mesh.position.y = 0;
+    this.mesh.name = 'OceanSurface';
 
     this.scene.add(this.mesh);
   }
 
   /**
-   * Creates the ocean plane geometry.
-   * TODO(stylized-water): Increase segments or swap geometry when adding vertex waves.
-   * @returns {THREE.PlaneGeometry}
+   * Samples wave height at world coordinates `(x, z)`.
+   * @param {number} x
+   * @param {number} z
+   * @param {number} [elapsed]
+   * @returns {number}
    */
-  _createGeometry() {
-    return new THREE.PlaneGeometry(320, 320, 1, 1);
+  sampleHeight(x, z, elapsed = this.material.uniforms.uTime.value) {
+    return this.waveModel.sampleHeight(x, z, elapsed);
   }
 
   /**
-   * Creates the Pantone 14-4812 Aqua Splash water material.
-   * TODO(stylized-water): Replace with `norio/three-stylized-water` ShaderMaterial.
-   * @returns {THREE.MeshStandardMaterial}
+   * Samples the analytic unit wave normal at world coordinates `(x, z)`.
+   * @param {number} x
+   * @param {number} z
+   * @param {number} [elapsed]
+   * @param {THREE.Vector3} [out]
+   * @returns {THREE.Vector3}
    */
-  _createMaterial() {
-    return new THREE.MeshStandardMaterial({
-      color: 0x85ced1,
-      roughness: 0.35,
-      metalness: 0.05,
-    });
+  sampleNormal(
+    x,
+    z,
+    elapsed = this.material.uniforms.uTime.value,
+    out = new THREE.Vector3()
+  ) {
+    return this.waveModel.sampleNormal(x, z, elapsed, out);
   }
 
   /**
-   * Builds and orients the horizontal ocean mesh at y = 0.
-   * @param {THREE.BufferGeometry} geometry
-   * @param {THREE.Material} material
-   * @returns {THREE.Mesh}
+   * Samples both wave height and analytic normal in a single pass.
+   * @param {number} x
+   * @param {number} z
+   * @param {number} elapsed
+   * @param {{ height: number, normal: THREE.Vector3 }} out
+   * @returns {{ height: number, normal: THREE.Vector3 }}
    */
-  _createMesh(geometry, material) {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.y = 0;
-    mesh.receiveShadow = true;
-    mesh.name = 'OceanSurface';
-    return mesh;
+  sampleSurface(x, z, elapsed, out) {
+    return this.waveModel.sampleSurface(x, z, elapsed, out);
   }
 
   /**
-   * Recenters the ocean plane beneath the boat so the player never sails off the edge.
+   * Advances shader wave time and snaps the ocean grid to the boat's XZ
+   * in discrete vertex steps to prevent vertex swimming while sailing infinitely.
    * @param {number} _delta - Frame delta in seconds.
-   * @param {number} _elapsed - Total elapsed time in seconds.
+   * @param {number} elapsed - Total elapsed time in seconds.
    */
-  update(_delta, _elapsed) {
+  update(_delta, elapsed) {
+    this.material.uniforms.uTime.value = elapsed;
+
     const boatPos = this.experience.world?.boat?.group?.position;
     if (boatPos) {
-      this.mesh.position.x = boatPos.x;
-      this.mesh.position.z = boatPos.z;
+      const step = this._gridStep;
+      this.mesh.position.x = Math.round(boatPos.x / step) * step;
+      this.mesh.position.z = Math.round(boatPos.z / step) * step;
     }
   }
 

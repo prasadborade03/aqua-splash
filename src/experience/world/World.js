@@ -20,10 +20,13 @@ export default class World {
     this.hemisphereLight = null;
     this.directionalLight = null;
     this._sunOffset = new THREE.Vector3(14, 24, 12);
+    this._sunDirection = this._sunOffset.clone().normalize();
 
     this._setupLights();
 
-    this.ocean = new Ocean(this.experience);
+    this.ocean = new Ocean(this.experience, {
+      sunDirection: this._sunDirection,
+    });
     this.boat = new Boat(this.experience);
     this.floatingCards = new FloatingCards(this.experience);
     this.island = new Island(this.experience);
