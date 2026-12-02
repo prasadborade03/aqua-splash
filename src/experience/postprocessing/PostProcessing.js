@@ -17,6 +17,8 @@ const QUALITY_PRESETS = {
     bloom: true,
     mode: 'separable',
     halfTaps: 5,
+    focusBand: 0.165,
+    blurFalloff: 0.38,
     maxBlur: 11.5,
     grainAmount: 0.018,
   },
@@ -26,6 +28,8 @@ const QUALITY_PRESETS = {
     bloom: false,
     mode: 'separable',
     halfTaps: 3,
+    focusBand: 0.165,
+    blurFalloff: 0.38,
     maxBlur: 9.0,
     grainAmount: 0.012,
   },
@@ -35,6 +39,8 @@ const QUALITY_PRESETS = {
     bloom: false,
     mode: 'fast',
     halfTaps: 0,
+    focusBand: 0.165,
+    blurFalloff: 0.38,
     maxBlur: 7.5,
     grainAmount: 0.0,
   },
@@ -142,11 +148,15 @@ export default class PostProcessing {
     if (config.mode === 'separable') {
       const hPass = new ShaderPass(TiltShiftHorizontalShader);
       hPass.uniforms.uHalfTaps.value = config.halfTaps;
+      hPass.uniforms.uFocusBand.value = config.focusBand;
+      hPass.uniforms.uBlurFalloff.value = config.blurFalloff;
       hPass.uniforms.uMaxBlur.value = config.maxBlur;
       hPass.uniforms.uResolution.value.copy(this._resolution);
 
       const vPass = new ShaderPass(TiltShiftVerticalShader);
       vPass.uniforms.uHalfTaps.value = config.halfTaps;
+      vPass.uniforms.uFocusBand.value = config.focusBand;
+      vPass.uniforms.uBlurFalloff.value = config.blurFalloff;
       vPass.uniforms.uMaxBlur.value = config.maxBlur;
       vPass.uniforms.uGrainAmount.value = config.grainAmount;
       vPass.uniforms.uResolution.value.copy(this._resolution);
@@ -158,6 +168,8 @@ export default class PostProcessing {
       this._verticalPass = vPass;
     } else {
       const fastPass = new ShaderPass(TiltShiftFastShader);
+      fastPass.uniforms.uFocusBand.value = config.focusBand;
+      fastPass.uniforms.uBlurFalloff.value = config.blurFalloff;
       fastPass.uniforms.uMaxBlur.value = config.maxBlur;
       fastPass.uniforms.uResolution.value.copy(this._resolution);
 

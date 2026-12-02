@@ -13,7 +13,7 @@ const BLUR_MASK_GLSL = /* glsl */ `
   float computeTiltShiftMask(float uvY, float focusY, float focusBand, float falloff) {
     float distFromFocus = abs(uvY - focusY);
     float normalized = smoothstep(focusBand, focusBand + max(falloff, 0.001), distFromFocus);
-    return pow(normalized, 1.15);
+    return pow(normalized, 1.65);
   }
 `;
 
@@ -27,8 +27,8 @@ export const TiltShiftHorizontalShader = {
     tDiffuse: { value: null },
     uResolution: { value: new THREE.Vector2(1280, 720) },
     uFocusY: { value: 0.5 },
-    uFocusBand: { value: 0.085 },
-    uBlurFalloff: { value: 0.34 },
+    uFocusBand: { value: 0.165 },
+    uBlurFalloff: { value: 0.38 },
     uMaxBlur: { value: 11.0 },
     uHalfTaps: { value: 5 },
     uBokehHighlight: { value: 0.55 },
@@ -100,8 +100,8 @@ export const TiltShiftVerticalShader = {
     tDiffuse: { value: null },
     uResolution: { value: new THREE.Vector2(1280, 720) },
     uFocusY: { value: 0.5 },
-    uFocusBand: { value: 0.085 },
-    uBlurFalloff: { value: 0.34 },
+    uFocusBand: { value: 0.165 },
+    uBlurFalloff: { value: 0.38 },
     uMaxBlur: { value: 11.0 },
     uHalfTaps: { value: 5 },
     uBokehHighlight: { value: 0.55 },
@@ -211,8 +211,8 @@ export const TiltShiftFastShader = {
     tDiffuse: { value: null },
     uResolution: { value: new THREE.Vector2(1280, 720) },
     uFocusY: { value: 0.5 },
-    uFocusBand: { value: 0.09 },
-    uBlurFalloff: { value: 0.35 },
+    uFocusBand: { value: 0.165 },
+    uBlurFalloff: { value: 0.38 },
     uMaxBlur: { value: 7.5 },
     uVignetteAmount: { value: 0.12 },
   },

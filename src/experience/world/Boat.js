@@ -27,6 +27,10 @@ export default class Boat {
 
     // Collision & buoyancy state
     this.radius = 1.25;
+    this._hullCircles = [
+      { x: 0, z: 0, radius: 0.56, localZ: -0.82 },
+      { x: 0, z: 0, radius: 0.7, localZ: 0.34 },
+    ];
     this.yaw = 0;
     this.speed = 0;
     this.angularVelocity = 0;
@@ -35,10 +39,10 @@ export default class Boat {
     this._pitch = 0;
 
     // Tuning constants
-    this._maxForwardSpeed = 10;
-    this._maxReverseSpeed = 4.5;
-    this._forwardAccel = 14;
-    this._reverseAccel = 9;
+    this._maxForwardSpeed = 20;
+    this._maxReverseSpeed = 9;
+    this._forwardAccel = 28;
+    this._reverseAccel = 18;
     this._linearDrag = 2.6;
     this._maxTurnSpeed = 2.3;
     this._turnAccel = 9.5;
@@ -284,6 +288,67 @@ export default class Boat {
   }
 
   /**
+   * Returns pre-allocated world-space hull collision circles (bow & mid-stern)
+   * matching the tapered boat mesh silhouette.
+   * @returns {Array<{ x: number, z: number, radius: number, localZ: number }>}
+   */
+  getHullCircles() {
+    const px = this.group.position.x;
+    const pz = this.group.position.z;
+    const sinYaw = Math.sin(this.yaw);
+    const cosYaw = Math.cos(this.yaw);
+
+    for (let i = 0; i < this._hullCircles.length; i++) {
+      const circle = this._hullCircles[i];
+      circle.x = px + circle.localZ * sinYaw;
+      circle.z = pz + circle.localZ * cosYaw;
+    }
+
+    return this._hullCircles;
+  }
+
+  /**
+   * Applies position separation and momentum response when bumping a floating card.
+   * @param {number} pushX
+   * @param {number} pushZ
+   * @param {number} impulseVx
+   * @param {number} impulseVz
+   * @param {number} [yawImpulse=0]
+   */
+  applyCardCollision(pushX, pushZ, impulseVx, impulseVz, yawImpulse = 0) {
+    this.group.position.x += pushX;
+    this.group.position.z += pushZ;
+
+    const forwardX = -Math.sin(this.yaw);
+    const forwardZ = -Math.cos(this.yaw);
+    const speedDelta = impulseVx * forwardX + impulseVz * forwardZ;
+
+    const boostMultiplier = this.experience.input?.boost ? 2 : 1;
+    this.speed = THREE.MathUtils.clamp(
+      this.speed + speedDelta,
+      -this._maxReverseSpeed * boostMultiplier,
+      this._maxForwardSpeed * boostMultiplier
+    );
+    this.angularVelocity = THREE.MathUtils.clamp(
+      this.angularVelocity + yawImpulse,
+      -this._maxTurnSpeed,
+      this._maxTurnSpeed
+    );
+  }
+
+  /**
+   * Public wrapper to clamp boat position against island shoreline colliders.
+   * @param {number} delta
+   */
+  resolveIslandCollisions(delta) {
+    this._resolveIslandCollisions(
+      delta,
+      -Math.sin(this.yaw),
+      -Math.cos(this.yaw)
+    );
+  }
+
+  /**
    * Resolves shoreline collisions against island colliders with gentle
    * radial pushback and tangential sliding.
    * @param {number} delta
@@ -349,20 +414,21 @@ export default class Boat {
     const input = this.experience.input;
     const throttle = (input?.forward ? 1 : 0) - (input?.backward ? 1 : 0);
     const steer = (input?.left ? 1 : 0) - (input?.right ? 1 : 0);
+    const boostMultiplier = input?.boost ? 2 : 1;
 
     // Smooth forward/reverse acceleration and water drag.
     if (throttle > 0) {
-      this.speed += this._forwardAccel * throttle * delta;
+      this.speed += this._forwardAccel * boostMultiplier * throttle * delta;
     } else if (throttle < 0) {
-      this.speed += this._reverseAccel * throttle * delta;
+      this.speed += this._reverseAccel * boostMultiplier * throttle * delta;
     }
 
     const linearDamping = Math.exp(-this._linearDrag * delta);
     this.speed *= linearDamping;
     this.speed = THREE.MathUtils.clamp(
       this.speed,
-      -this._maxReverseSpeed,
-      this._maxForwardSpeed
+      -this._maxReverseSpeed * boostMultiplier,
+      this._maxForwardSpeed * boostMultiplier
     );
 
     // Smooth yaw turning (A/Left increases yaw -> turns toward -X; D/Right decreases yaw).
@@ -438,7 +504,8 @@ export default class Boat {
     // Combine wave slope pitch/roll with subtle acceleration lift and turning bank.
     const targetRoll = waveRoll * 0.8 + this.angularVelocity * 0.09;
     const targetPitch =
-      wavePitch * 0.85 + (this.speed / this._maxForwardSpeed) * 0.055;
+      wavePitch * 0.85 +
+      THREE.MathUtils.clamp(this.speed / this._maxForwardSpeed, -1, 1.5) * 0.055;
 
     const tiltLerp = 1 - Math.exp(-8 * delta);
     this._roll += (targetRoll - this._roll) * tiltLerp;

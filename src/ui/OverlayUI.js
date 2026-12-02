@@ -3,7 +3,7 @@ import QualityControl from './QualityControl.js';
 const MODAL_TRANSITION_MS = 260;
 
 /**
- * Coordinates the Aqua Splash HTML overlay HUD, landing welcome screen,
+ * Coordinates the Aqua Splash HTML overlay HUD,
  * quality preset control, and 2D card inspection modal.
  */
 export default class OverlayUI {
@@ -14,8 +14,6 @@ export default class OverlayUI {
     this.experience = experience;
     this.qualityControl = new QualityControl(experience);
 
-    this.landing = document.querySelector('.landing');
-    this.startButton = document.querySelector('[data-start-sail]');
     this.modal = document.querySelector('.card-modal');
     this.modalBackdrop = document.querySelector('.card-modal__backdrop');
     this.modalCloseButton = document.querySelector('.card-modal__close');
@@ -26,37 +24,17 @@ export default class OverlayUI {
     this.modalSwatch = document.querySelector('.card-modal__swatch');
     this.modalBadgeText = document.querySelector('.card-modal__badge-text');
 
-    this.isLandingOpen = Boolean(
-      this.landing && !this.landing.classList.contains('is-hidden')
-    );
     this.isModalOpen = false;
     this._hideTimerId = null;
     this._openRafId = null;
 
-    this._onStartClick = this._handleStartClick.bind(this);
     this._onCloseClick = this._handleCloseClick.bind(this);
     this._onBackdropClick = this._handleBackdropClick.bind(this);
     this._onKeyDown = this._handleKeyDown.bind(this);
 
-    this.startButton?.addEventListener('click', this._onStartClick);
     this.modalCloseButton?.addEventListener('click', this._onCloseClick);
     this.modalBackdrop?.addEventListener('click', this._onBackdropClick);
     window.addEventListener('keydown', this._onKeyDown);
-  }
-
-  /**
-   * Dismiss the landing title overlay and start the sailing experience.
-   */
-  hideLanding() {
-    if (!this.isLandingOpen) return;
-    this.isLandingOpen = false;
-
-    if (this.landing) {
-      this.landing.classList.add('is-hidden');
-      this.landing.setAttribute('aria-hidden', 'true');
-    }
-
-    this.experience?.start?.();
   }
 
   /**
@@ -139,10 +117,6 @@ export default class OverlayUI {
     }, MODAL_TRANSITION_MS);
   }
 
-  _handleStartClick() {
-    this.hideLanding();
-  }
-
   _handleCloseClick() {
     this.hideCardModal(true);
   }
@@ -158,12 +132,6 @@ export default class OverlayUI {
     if (event.key === 'Escape' && this.isModalOpen) {
       event.preventDefault();
       this.hideCardModal(true);
-      return;
-    }
-
-    if (event.key === 'Enter' && this.isLandingOpen && !this.isModalOpen) {
-      event.preventDefault();
-      this.hideLanding();
     }
   }
 
@@ -183,7 +151,6 @@ export default class OverlayUI {
    */
   destroy() {
     this._clearTimers();
-    this.startButton?.removeEventListener('click', this._onStartClick);
     this.modalCloseButton?.removeEventListener('click', this._onCloseClick);
     this.modalBackdrop?.removeEventListener('click', this._onBackdropClick);
     window.removeEventListener('keydown', this._onKeyDown);

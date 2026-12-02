@@ -17,6 +17,9 @@ const SPAWN_CLEAR_RADIUS_SQ = 4.0 * 4.0;
 const ISLAND_CLEAR_MARGIN = 2.6;
 const TEXTURE_PALETTE_COUNT = 14;
 const CLICK_MAX_TRAVEL_PX = 6;
+const SOLVER_ITERATIONS = 3;
+const CARD_MIN_SEPARATION = 1.92;
+const CARD_MIN_SEPARATION_SQ = CARD_MIN_SEPARATION * CARD_MIN_SEPARATION;
 
 /**
  * Deterministic 32-bit integer hash returning [0, 1) for sector/slot placement.
@@ -176,6 +179,15 @@ export default class FloatingCards {
     this._activePointerId = null;
     this._pointerDownX = 0;
     this._pointerDownY = 0;
+
+    // Pre-allocated collision result buffer (zero per-frame allocations).
+    this._contactResult = {
+      nx: 0,
+      nz: 0,
+      overlap: 0,
+      contactX: 0,
+      contactZ: 0,
+    };
 
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
@@ -587,14 +599,337 @@ export default class FloatingCards {
   }
 
   /**
-   * Updates card recycling, frustum culling, flip animation, pointer hover, and wave buoyancy.
+   * Tests a world-space circle against a floating card's oriented XZ rectangle.
+   * Populates `out` with unit normal (card -> circle), overlap depth, and world contact point.
+   * @param {number} cx
+   * @param {number} cz
+   * @param {number} radius
+   * @param {FloatingCard} card
+   * @param {{ nx: number, nz: number, overlap: number, contactX: number, contactZ: number }} out
+   * @returns {boolean}
+   */
+  _testCircleVsCardOBB(cx, cz, radius, card, out) {
+    const s = Math.max(card.scale, 0.5);
+    const hw = card.halfWidth * s;
+    const hd = card.halfDepth * s;
+
+    const dx = cx - card.worldX;
+    const dz = cz - card.worldZ;
+    const cosY = card._cosYaw;
+    const sinY = card._sinYaw;
+
+    // World -> card local XZ
+    const lx = dx * cosY - dz * sinY;
+    const lz = dx * sinY + dz * cosY;
+
+    let qx = THREE.MathUtils.clamp(lx, -hw, hw);
+    let qz = THREE.MathUtils.clamp(lz, -hd, hd);
+
+    const ox = lx - qx;
+    const oz = lz - qz;
+    const distSq = ox * ox + oz * oz;
+
+    if (distSq >= radius * radius) {
+      return false;
+    }
+
+    let nlx;
+    let nlz;
+    let overlap;
+
+    if (distSq > 1e-8) {
+      const dist = Math.sqrt(distSq);
+      nlx = ox / dist;
+      nlz = oz / dist;
+      overlap = radius - dist;
+    } else {
+      // Circle center lies inside the rectangle: push out toward nearest edge.
+      const penX = hw - Math.abs(lx);
+      const penZ = hd - Math.abs(lz);
+      if (penX < penZ) {
+        nlx = lx >= 0 ? 1 : -1;
+        nlz = 0;
+        overlap = radius + penX;
+        qx = nlx * hw;
+      } else {
+        nlx = 0;
+        nlz = lz >= 0 ? 1 : -1;
+        overlap = radius + penZ;
+        qz = nlz * hd;
+      }
+    }
+
+    // Card local -> world
+    out.nx = nlx * cosY + nlz * sinY;
+    out.nz = -nlx * sinY + nlz * cosY;
+    out.overlap = overlap;
+    out.contactX = card.worldX + qx * cosY + qz * sinY;
+    out.contactZ = card.worldZ - qx * sinY + qz * cosY;
+    return true;
+  }
+
+  /**
+   * Resolves dynamic card drift, boat-hull-to-card collisions (non-penetration +
+   * push/spin impulse), card-to-card bumps, and card-to-island shoreline bounds.
+   * @param {number} delta
+   */
+  _resolvePhysics(delta) {
+    const dt = Math.min(Math.max(delta, 0), 0.05);
+    const boat = this.experience.world?.boat;
+    const colliders = this.experience.world?.island?.getColliders?.();
+
+    // 1. Integrate card velocity, spin, and water drag.
+    for (let i = 0; i < POOL_SIZE; i++) {
+      this._pool[i].integratePhysics(dt);
+    }
+
+    const hullCircles = boat?.getHullCircles?.() || null;
+    const contact = this._contactResult;
+
+    for (let iter = 0; iter < SOLVER_ITERATIONS; iter++) {
+      // 2a. Boat hull (2 circles) vs. card oriented boxes.
+      if (boat && hullCircles) {
+        const boatX = boat.group.position.x;
+        const boatZ = boat.group.position.z;
+        const forwardX = -Math.sin(boat.yaw);
+        const forwardZ = -Math.cos(boat.yaw);
+        const boatVx = forwardX * boat.speed;
+        const boatVz = forwardZ * boat.speed;
+
+        for (let i = 0; i < POOL_SIZE; i++) {
+          const card = this._pool[i];
+          if (
+            !card.active ||
+            card.retiring ||
+            card.inspectionHidden ||
+            card.scale < 0.25
+          ) {
+            continue;
+          }
+
+          const bdx = boatX - card.worldX;
+          const bdz = boatZ - card.worldZ;
+          if (bdx * bdx + bdz * bdz > 13.5) {
+            continue;
+          }
+
+          for (let c = 0; c < hullCircles.length; c++) {
+            const circle = hullCircles[c];
+            if (
+              !this._testCircleVsCardOBB(
+                circle.x,
+                circle.z,
+                circle.radius,
+                card,
+                contact
+              )
+            ) {
+              continue;
+            }
+
+            // Check if card is pressed right up against an island collider.
+            let pinnedToIsland = false;
+            if (colliders) {
+              for (let k = 0; k < colliders.length; k++) {
+                const col = colliders[k];
+                const idx = card.worldX - col.x;
+                const idz = card.worldZ - col.z;
+                const pinR = col.radius + 1.25;
+                if (idx * idx + idz * idz <= pinR * pinR) {
+                  pinnedToIsland = true;
+                  break;
+                }
+              }
+            }
+
+            const wCard = pinnedToIsland ? 0.0 : 0.78;
+            const wBoat = 1.0 - wCard;
+
+            // Immediate 100% overlap separation so the boat never enters a card.
+            if (wCard > 0) {
+              card.worldX -= contact.nx * contact.overlap * wCard;
+              card.worldZ -= contact.nz * contact.overlap * wCard;
+            }
+
+            let pushBoatX = contact.nx * contact.overlap * wBoat;
+            let pushBoatZ = contact.nz * contact.overlap * wBoat;
+            let boatImpVx = 0;
+            let boatImpVz = 0;
+            let boatYawImp = 0;
+
+            if (iter === 0) {
+              const bOffX = circle.x - boatX;
+              const bOffZ = circle.z - boatZ;
+              const boatContactVx = boatVx + boat.angularVelocity * bOffZ;
+              const boatContactVz = boatVz - boat.angularVelocity * bOffX;
+
+              const cRx = contact.contactX - card.worldX;
+              const cRz = contact.contactZ - card.worldZ;
+              const cardContactVx = card.vx + card.angularVelocity * cRz;
+              const cardContactVz = card.vz - card.angularVelocity * cRx;
+
+              const relVn =
+                (boatContactVx - cardContactVx) * contact.nx +
+                (boatContactVz - cardContactVz) * contact.nz;
+
+              if (relVn < 0) {
+                const invMBoat = pinnedToIsland ? 0.25 : 0.16;
+                const invMCard = pinnedToIsland ? 0.0 : 1.0;
+                const invICard = pinnedToIsland ? 0.0 : 1.45;
+                const rCrossN = cRz * contact.nx - cRx * contact.nz;
+                const denom =
+                  invMBoat + invMCard + rCrossN * rCrossN * invICard;
+                const jMag = (-1.28 * relVn) / Math.max(denom, 0.0001);
+
+                if (!pinnedToIsland) {
+                  card.applyImpulse(
+                    -jMag * invMCard * contact.nx,
+                    -jMag * invMCard * contact.nz,
+                    contact.contactX,
+                    contact.contactZ
+                  );
+                }
+
+                boatImpVx = jMag * invMBoat * contact.nx;
+                boatImpVz = jMag * invMBoat * contact.nz;
+                boatYawImp =
+                  (bOffZ * boatImpVx - bOffX * boatImpVz) * 0.22;
+              } else if (!pinnedToIsland) {
+                // Gentle push nudge even on slow static contact.
+                card.applyImpulse(
+                  -contact.nx * 0.45,
+                  -contact.nz * 0.45,
+                  contact.contactX,
+                  contact.contactZ
+                );
+              }
+            }
+
+            if (pushBoatX !== 0 || pushBoatZ !== 0 || boatImpVx !== 0 || boatImpVz !== 0) {
+              boat.applyCardCollision(
+                pushBoatX,
+                pushBoatZ,
+                boatImpVx,
+                boatImpVz,
+                boatYawImp
+              );
+              // Refresh hull circles after moving boat.
+              boat.getHullCircles();
+            }
+          }
+        }
+      }
+
+      // 2b. Card vs. Card collisions so pushed cards bump and spin neighbors.
+      for (let i = 0; i < POOL_SIZE; i++) {
+        const cardA = this._pool[i];
+        if (!cardA.active || cardA.retiring || cardA.inspectionHidden || cardA.scale < 0.25) {
+          continue;
+        }
+
+        for (let j = i + 1; j < POOL_SIZE; j++) {
+          const cardB = this._pool[j];
+          if (!cardB.active || cardB.retiring || cardB.inspectionHidden || cardB.scale < 0.25) {
+            continue;
+          }
+
+          const dx = cardB.worldX - cardA.worldX;
+          const dz = cardB.worldZ - cardA.worldZ;
+          if (Math.abs(dx) > CARD_MIN_SEPARATION || Math.abs(dz) > CARD_MIN_SEPARATION) {
+            continue;
+          }
+
+          const distSq = dx * dx + dz * dz;
+          if (distSq >= CARD_MIN_SEPARATION_SQ) {
+            continue;
+          }
+
+          const dist = Math.sqrt(distSq);
+          const nx = dist > 1e-5 ? dx / dist : 1;
+          const nz = dist > 1e-5 ? dz / dist : 0;
+          const overlap = (CARD_MIN_SEPARATION - dist) * 0.5;
+
+          cardA.worldX -= nx * overlap;
+          cardA.worldZ -= nz * overlap;
+          cardB.worldX += nx * overlap;
+          cardB.worldZ += nz * overlap;
+
+          if (iter === 0) {
+            const relVn = (cardB.vx - cardA.vx) * nx + (cardB.vz - cardA.vz) * nz;
+            if (relVn < 0) {
+              const jMag = -0.65 * relVn;
+              const midX = (cardA.worldX + cardB.worldX) * 0.5;
+              const midZ = (cardA.worldZ + cardB.worldZ) * 0.5;
+              cardA.applyImpulse(-jMag * nx, -jMag * nz, midX, midZ);
+              cardB.applyImpulse(jMag * nx, jMag * nz, midX, midZ);
+            }
+          }
+        }
+      }
+
+      // 2c. Card vs. Island shoreline colliders.
+      if (colliders && colliders.length > 0) {
+        for (let i = 0; i < POOL_SIZE; i++) {
+          const card = this._pool[i];
+          if (!card.active || card.retiring || card.inspectionHidden || card.scale < 0.25) {
+            continue;
+          }
+
+          for (let k = 0; k < colliders.length; k++) {
+            const col = colliders[k];
+            const dx = card.worldX - col.x;
+            const dz = card.worldZ - col.z;
+            const maxR = col.radius + 1.8;
+            if (dx * dx + dz * dz > maxR * maxR) {
+              continue;
+            }
+
+            if (
+              !this._testCircleVsCardOBB(
+                col.x,
+                col.z,
+                col.radius + 0.15,
+                card,
+                contact
+              )
+            ) {
+              continue;
+            }
+
+            // contact.nx/nz points from card -> island; push card away from island.
+            card.worldX -= contact.nx * contact.overlap;
+            card.worldZ -= contact.nz * contact.overlap;
+
+            if (iter === 0) {
+              const vn = card.vx * contact.nx + card.vz * contact.nz;
+              if (vn > 0) {
+                const bounceJ = -1.35 * vn;
+                card.applyImpulse(
+                  bounceJ * contact.nx,
+                  bounceJ * contact.nz,
+                  contact.contactX,
+                  contact.contactZ
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Ensure boat cannot be pushed into the island by a card.
+    boat?.resolveIslandCollisions?.(dt);
+  }
+
+  /**
+   * Updates card recycling, dynamic physics, frustum culling, flip animation, pointer hover, and wave buoyancy.
    * @param {number} delta - Frame delta in seconds.
    * @param {number} elapsed - Total elapsed time in seconds.
    */
   update(delta, elapsed) {
     const boatPos = this.experience.world?.boat?.group?.position;
-    const boatX = boatPos ? boatPos.x : 0;
-    const boatZ = boatPos ? boatPos.z : 0;
+    let boatX = boatPos ? boatPos.x : 0;
+    let boatZ = boatPos ? boatPos.z : 0;
     const ocean = this.experience.world?.ocean;
     const camera = this.experience.camera?.instance;
 
@@ -614,7 +949,14 @@ export default class FloatingCards {
     // 2. Fill newly entered nearby sectors from available pool cards.
     this._populateSectors(boatX, boatZ);
 
-    // 3. Build camera frustum once per frame.
+    // 3. Step real-world boat-to-card, card-to-card, and card-to-island physics.
+    this._resolvePhysics(delta);
+    if (boatPos) {
+      boatX = boatPos.x;
+      boatZ = boatPos.z;
+    }
+
+    // 4. Build camera frustum once per frame.
     if (camera) {
       this._projScreenMatrix.multiplyMatrices(
         camera.projectionMatrix,

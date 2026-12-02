@@ -7,10 +7,12 @@ const KEY_BINDINGS = {
   ArrowLeft: 'left',
   KeyD: 'right',
   ArrowRight: 'right',
+  ShiftLeft: 'boost',
+  ShiftRight: 'boost',
 };
 
 /**
- * Tracks keyboard navigation state for WASD and Arrow keys.
+ * Tracks keyboard navigation state for WASD, Arrow keys, and Shift boost.
  */
 export default class Input {
   constructor() {
@@ -18,6 +20,7 @@ export default class Input {
     this.backward = false;
     this.left = false;
     this.right = false;
+    this.boost = false;
     this.paused = false;
 
     /** @type {Set<string>} */
@@ -77,6 +80,7 @@ export default class Input {
     this.backward = this._activeCodes.has('KeyS') || this._activeCodes.has('ArrowDown');
     this.left = this._activeCodes.has('KeyA') || this._activeCodes.has('ArrowLeft');
     this.right = this._activeCodes.has('KeyD') || this._activeCodes.has('ArrowRight');
+    this.boost = this._activeCodes.has('ShiftLeft') || this._activeCodes.has('ShiftRight');
   }
 
   /**

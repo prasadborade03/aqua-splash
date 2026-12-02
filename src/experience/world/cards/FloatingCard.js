@@ -1,9 +1,15 @@
 import * as THREE from 'three';
 
 const PROXIMITY_RADIUS_SQ = 4.2 * 4.2;
-const HOVER_LIFT_HEIGHT = 0.24;
-const HIGHLIGHT_SCALE = 1.08;
+const HOVER_LIFT_HEIGHT = 0.22;
+const HOVER_SCALE = 1.08;
 const CARD_BOUNDING_RADIUS = 1.65;
+const CARD_HALF_WIDTH = 1.08;
+const CARD_HALF_DEPTH = 0.83;
+const LINEAR_WATER_DRAG = 2.6;
+const ANGULAR_WATER_DRAG = 3.2;
+const MAX_DRIFT_SPEED = 32;
+const MAX_SPIN_SPEED = 6.5;
 
 /**
  * Physical 3D gallery card floating on the Aqua Splash ocean.
@@ -56,6 +62,7 @@ export default class FloatingCard {
 
     this.shadowMesh = new THREE.Mesh(shadowGeometry, shadowMaterial);
     this.shadowMesh.position.set(-0.14, 0.012, -0.12);
+    this.shadowMesh.renderOrder = 2;
     this.group.add(this.shadowMesh);
 
     // Public pool, catalog, and spatial state
@@ -73,6 +80,12 @@ export default class FloatingCard {
     this.proximate = false;
     this.worldX = 0;
     this.worldZ = 0;
+    this.vx = 0;
+    this.vz = 0;
+    this.angularVelocity = 0;
+    this.halfWidth = CARD_HALF_WIDTH;
+    this.halfDepth = CARD_HALF_DEPTH;
+    this.boundingRadius = CARD_BOUNDING_RADIUS;
 
     this._baseYaw = 0;
     this._cosYaw = 1;
@@ -80,6 +93,8 @@ export default class FloatingCard {
     this._lift = 0;
     this._tiltX = 0;
     this._tiltZ = 0;
+    this._impactPitch = 0;
+    this._impactRoll = 0;
 
     // Pre-allocated CPU wave sampling buffer (zero per-frame allocations).
     this._surfaceSample = {
@@ -132,6 +147,9 @@ export default class FloatingCard {
   ) {
     this.worldX = x;
     this.worldZ = z;
+    this.vx = 0;
+    this.vz = 0;
+    this.angularVelocity = 0;
     this._baseYaw = yaw;
     this._cosYaw = Math.cos(yaw);
     this._sinYaw = Math.sin(yaw);
@@ -147,6 +165,8 @@ export default class FloatingCard {
     this._lift = 0;
     this._tiltX = 0;
     this._tiltZ = 0;
+    this._impactPitch = 0;
+    this._impactRoll = 0;
 
     const matIndex =
       ((textureIndex % this._photoMaterials.length) +
@@ -189,8 +209,95 @@ export default class FloatingCard {
     this.catalogEntry = null;
     this.sectorKey = null;
     this.scale = 0;
+    this.vx = 0;
+    this.vz = 0;
+    this.angularVelocity = 0;
     this._lift = 0;
+    this._impactPitch = 0;
+    this._impactRoll = 0;
     this.group.visible = false;
+  }
+
+  /**
+   * Synchronizes cached trig values after external position/yaw collision updates.
+   */
+  syncTransformCache() {
+    this._cosYaw = Math.cos(this._baseYaw);
+    this._sinYaw = Math.sin(this._baseYaw);
+  }
+
+  /**
+   * Integrates linear water drift, yaw spin, and water drag for dynamic cards.
+   * @param {number} delta
+   */
+  integratePhysics(delta) {
+    if (!this.active || this.retiring || this.inspectionHidden) {
+      return;
+    }
+
+    if (this.vx !== 0 || this.vz !== 0) {
+      this.worldX += this.vx * delta;
+      this.worldZ += this.vz * delta;
+
+      const linearDrag = Math.exp(-LINEAR_WATER_DRAG * delta);
+      this.vx *= linearDrag;
+      this.vz *= linearDrag;
+
+      if (this.vx * this.vx + this.vz * this.vz < 1e-6) {
+        this.vx = 0;
+        this.vz = 0;
+      }
+    }
+
+    if (this.angularVelocity !== 0) {
+      this._baseYaw += this.angularVelocity * delta;
+      this.syncTransformCache();
+
+      const angularDrag = Math.exp(-ANGULAR_WATER_DRAG * delta);
+      this.angularVelocity *= angularDrag;
+      if (Math.abs(this.angularVelocity) < 1e-4) {
+        this.angularVelocity = 0;
+      }
+    }
+
+    const tiltDecay = Math.exp(-6.5 * delta);
+    this._impactPitch *= tiltDecay;
+    this._impactRoll *= tiltDecay;
+  }
+
+  /**
+   * Applies a physical water-surface impulse and off-center torque at a world contact point.
+   * @param {number} jx
+   * @param {number} jz
+   * @param {number} contactX
+   * @param {number} contactZ
+   */
+  applyImpulse(jx, jz, contactX, contactZ) {
+    this.vx = THREE.MathUtils.clamp(this.vx + jx, -MAX_DRIFT_SPEED, MAX_DRIFT_SPEED);
+    this.vz = THREE.MathUtils.clamp(this.vz + jz, -MAX_DRIFT_SPEED, MAX_DRIFT_SPEED);
+
+    const rx = contactX - this.worldX;
+    const rz = contactZ - this.worldZ;
+    const torqueY = rz * jx - rx * jz;
+    this.angularVelocity = THREE.MathUtils.clamp(
+      this.angularVelocity + torqueY * 1.45,
+      -MAX_SPIN_SPEED,
+      MAX_SPIN_SPEED
+    );
+
+    // Subtle physical rocking impulse on the water along the impact direction.
+    const localJx = jx * this._cosYaw - jz * this._sinYaw;
+    const localJz = jx * this._sinYaw + jz * this._cosYaw;
+    this._impactPitch = THREE.MathUtils.clamp(
+      this._impactPitch + localJz * 0.045,
+      -0.28,
+      0.28
+    );
+    this._impactRoll = THREE.MathUtils.clamp(
+      this._impactRoll - localJx * 0.045,
+      -0.28,
+      0.28
+    );
   }
 
   /**
@@ -221,11 +328,10 @@ export default class FloatingCard {
       const dz = this.worldZ - boatZ;
       this.proximate = dx * dx + dz * dz <= PROXIMITY_RADIUS_SQ;
 
-      const highlighted = this.hovered || this.proximate;
-      const targetScale = highlighted ? HIGHLIGHT_SCALE : 1.0;
+      const targetScale = this.hovered ? HOVER_SCALE : 1.0;
       this.scale += (targetScale - this.scale) * scaleLerp;
 
-      const targetLift = highlighted ? HOVER_LIFT_HEIGHT : 0;
+      const targetLift = this.hovered ? HOVER_LIFT_HEIGHT : 0;
       this._lift += (targetLift - this._lift) * (1 - Math.exp(-10 * delta));
     }
 
@@ -271,10 +377,11 @@ export default class FloatingCard {
 
     const sway = Math.sin(elapsed * 1.35 + this._phaseOffset) * 0.022;
     const tiltLerp = 1 - Math.exp(-9 * delta);
-    this._tiltX += (targetTiltX + sway - this._tiltX) * tiltLerp;
-    this._tiltZ += (targetTiltZ - sway * 0.7 - this._tiltZ) * tiltLerp;
+    this._tiltX += (targetTiltX + sway + this._impactPitch - this._tiltX) * tiltLerp;
+    this._tiltZ += (targetTiltZ - sway * 0.7 + this._impactRoll - this._tiltZ) * tiltLerp;
 
     this.group.position.set(this.worldX, waveY + 0.015, this.worldZ);
+    this.group.rotation.y = this._baseYaw;
     this.group.scale.setScalar(this.scale);
 
     this.cardBody.position.y = this._lift;

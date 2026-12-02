@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import WaveModel from './ocean/WaveModel.js';
 import { createOceanMaterial } from './ocean/OceanMaterial.js';
+import { createFoamTextures } from './ocean/FoamTextures.js';
 
 const OCEAN_SIZE = 240;
 const OCEAN_SEGMENTS = 128;
@@ -23,6 +24,7 @@ export default class Ocean {
     this._gridStep = OCEAN_SIZE / OCEAN_SEGMENTS;
 
     this.waveModel = new WaveModel();
+    this.foamTextures = createFoamTextures();
 
     const fog = this.scene?.fog;
     const sunDirection =
@@ -40,14 +42,36 @@ export default class Ocean {
       fogColor: fog?.color ?? '#85CED1',
       fogNear: fog?.near ?? 35,
       fogFar: fog?.far ?? 110,
+      foamTexture: this.foamTextures.foamTexture,
     });
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.rotation.x = -Math.PI / 2;
     this.mesh.position.y = 0;
+    this.mesh.renderOrder = 1;
     this.mesh.name = 'OceanSurface';
 
     this.scene.add(this.mesh);
+  }
+
+  /**
+   * Returns the shared procedural whitewater spray sprite texture.
+   * @returns {THREE.Texture}
+   */
+  getSprayTexture() {
+    return this.foamTextures.sprayTexture;
+  }
+
+  /**
+   * Syncs the active wake field render target and world origin with the ocean shader.
+   * @param {import('./ocean/WakeField.js').default} wakeField
+   */
+  syncWakeField(wakeField) {
+    if (!wakeField) return;
+    const u = this.material.uniforms;
+    u.uWakeMap.value = wakeField.getTexture();
+    u.uWakeOrigin.value.copy(wakeField.origin);
+    u.uWakeSize.value = wakeField.worldSize;
   }
 
   /**
@@ -114,5 +138,6 @@ export default class Ocean {
     this.scene.remove(this.mesh);
     this.geometry.dispose();
     this.material.dispose();
+    this.foamTextures?.dispose();
   }
 }

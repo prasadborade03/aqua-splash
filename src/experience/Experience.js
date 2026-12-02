@@ -27,14 +27,13 @@ export default class Experience {
     instance = this;
 
     this.canvas = canvas;
-    this.isStarted = false;
+    this.isStarted = true;
     this.isInspecting = false;
     this.overlayUI = null;
 
     this.sizes = new Sizes();
     this.time = new Time();
     this.input = new Input();
-    this.input.setPaused(true);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(AQUA_SPLASH_HEX);
@@ -63,12 +62,14 @@ export default class Experience {
   }
 
   /**
-   * Update post-processing quality preset (`'high' | 'medium' | 'low'`).
+   * Update post-processing and world quality preset (`'high' | 'medium' | 'low'`).
    * @param {'high' | 'medium' | 'low'} preset
    * @returns {'high' | 'medium' | 'low'}
    */
   setQuality(preset) {
-    return this.postProcessing.setQuality(preset);
+    const activePreset = this.postProcessing?.setQuality?.(preset) ?? preset;
+    this.world?.setQuality?.(activePreset);
+    return activePreset;
   }
 
   /**
@@ -76,11 +77,11 @@ export default class Experience {
    * @returns {'high' | 'medium' | 'low'}
    */
   getQuality() {
-    return this.postProcessing.getQuality();
+    return this.postProcessing?.getQuality?.() ?? 'high';
   }
 
   /**
-   * Dismiss landing gate and enable sailing controls.
+   * Enable sailing controls if not inspecting a card.
    */
   start() {
     this.isStarted = true;
