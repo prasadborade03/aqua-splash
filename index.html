@@ -26,6 +26,14 @@
     />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Aqua Splash" />
+
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Quicksand:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
   </head>
   <body>
     <canvas class="webgl"></canvas>
@@ -37,7 +45,7 @@
       </header>
 
       <footer class="overlay__footer">
-        <p class="controls-hint">WASD or Arrow keys to sail</p>
+        <p class="controls-hint">WASD / Arrows to sail • Click any card</p>
 
         <div class="quality-control" role="group" aria-label="Graphics quality">
           <button
@@ -67,6 +75,51 @@
         </div>
       </footer>
     </main>
+
+    <section class="landing" aria-label="Welcome to Aqua Splash">
+      <div class="landing__card">
+        <span class="landing__eyebrow">PANTONE 14-4812 • 2027</span>
+        <h2 class="landing__title">Aqua Splash Explorer</h2>
+        <p class="landing__subtitle">
+          Sail across a dreamy aqua ocean and discover floating visual wonders.
+        </p>
+        <button type="button" class="landing__cta" data-start-sail>
+          Set Sail
+        </button>
+      </div>
+    </section>
+
+    <div
+      class="card-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="card-modal-title"
+      hidden
+    >
+      <div class="card-modal__backdrop"></div>
+      <article class="card-modal__dialog">
+        <button
+          type="button"
+          class="card-modal__close"
+          aria-label="Close card"
+        >
+          ×
+        </button>
+        <div class="card-modal__frame">
+          <img class="card-modal__image" alt="" />
+        </div>
+        <div class="card-modal__meta">
+          <div class="card-modal__text">
+            <h2 id="card-modal-title" class="card-modal__title"></h2>
+            <p class="card-modal__credit"></p>
+          </div>
+          <span class="card-modal__badge">
+            <span class="card-modal__swatch" aria-hidden="true"></span>
+            <span class="card-modal__badge-text"></span>
+          </span>
+        </div>
+      </article>
+    </div>
 
     <script type="module" src="/src/main.js"></script>
   </body>

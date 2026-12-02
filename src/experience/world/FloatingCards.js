@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import FloatingCard from './cards/FloatingCard.js';
-import { createProceduralCardTextures } from './cards/ProceduralCardTextures.js';
+import CardFlipAnimator from './cards/CardFlipAnimator.js';
+import {
+  createProceduralCardTextures,
+  renderHighResCardDataUrl,
+} from './cards/ProceduralCardTextures.js';
 
 const POOL_SIZE = 60;
 const SECTOR_SIZE = 18;
@@ -12,6 +16,7 @@ const RECYCLE_RADIUS_SQ = RECYCLE_RADIUS * RECYCLE_RADIUS;
 const SPAWN_CLEAR_RADIUS_SQ = 4.0 * 4.0;
 const ISLAND_CLEAR_MARGIN = 2.6;
 const TEXTURE_PALETTE_COUNT = 14;
+const CLICK_MAX_TRAVEL_PX = 6;
 
 /**
  * Deterministic 32-bit integer hash returning [0, 1) for sector/slot placement.
@@ -22,7 +27,12 @@ const TEXTURE_PALETTE_COUNT = 14;
  * @returns {number}
  */
 function hashSector(sx, sz, slot, salt) {
-  let h = (sx * 374761393 + sz * 668265263 + slot * 1442695041 + salt * 2246822519) | 0;
+  let h =
+    (sx * 374761393 +
+      sz * 668265263 +
+      slot * 1442695041 +
+      salt * 2246822519) |
+    0;
   h = ((h ^ (h >>> 13)) * 1274126177) | 0;
   h = h ^ (h >>> 16);
   return (h >>> 0) / 4294967296;
@@ -67,7 +77,8 @@ function encodeSlotKey(sx, sz, slot) {
 
 /**
  * Manages a fixed 60-card pool of physical 3D floating image cards with infinite
- * spatial sector recycling, frustum culling, pointer hover, and proximity lift.
+ * spatial sector recycling, frustum culling, pointer hover, proximity lift,
+ * catalog metadata binding, and 3D-to-2D flip inspection.
  */
 export default class FloatingCards {
   /**
@@ -115,6 +126,16 @@ export default class FloatingCards {
       depthWrite: false,
     });
 
+    // Reusable 3D-to-2D flip animator for card modal inspection.
+    this._flipAnimator = new CardFlipAnimator({
+      scene: this.scene,
+      frameGeometry: this._frameGeometry,
+      photoGeometry: this._photoGeometry,
+      frameMaterial: this._frameMaterial,
+      defaultPhotoMaterial: this._textureBundle.materials[0],
+    });
+    this._inspecting = false;
+
     // Pre-allocate fixed 60-card object pool.
     /** @type {FloatingCard[]} */
     this._pool = [];
@@ -141,7 +162,7 @@ export default class FloatingCards {
       Math.ceil(ACTIVE_RADIUS / SECTOR_SIZE)
     );
 
-    // Pre-allocated culling & raycasting helpers (zero per-frame allocations).
+    // Pre-allocated culling, raycasting, and click-tracking helpers (zero per-frame allocations).
     this._frustum = new THREE.Frustum();
     this._projScreenMatrix = new THREE.Matrix4();
     this._raycaster = new THREE.Raycaster();
@@ -152,11 +173,22 @@ export default class FloatingCards {
     this._visibleCount = 0;
     this._cursorIsPointer = false;
 
+    this._activePointerId = null;
+    this._pointerDownX = 0;
+    this._pointerDownY = 0;
+
+    this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
+    this._onPointerUp = this._handlePointerUp.bind(this);
     this._onPointerLeave = this._handlePointerLeave.bind(this);
+    this._onPointerCancel = this._handlePointerCancel.bind(this);
+
     if (this.canvas) {
+      this.canvas.addEventListener('pointerdown', this._onPointerDown);
       this.canvas.addEventListener('pointermove', this._onPointerMove);
+      this.canvas.addEventListener('pointerup', this._onPointerUp);
       this.canvas.addEventListener('pointerleave', this._onPointerLeave);
+      this.canvas.addEventListener('pointercancel', this._onPointerCancel);
     }
 
     // Populate initial sectors immediately if island colliders are already available;
@@ -183,25 +215,102 @@ export default class FloatingCards {
   }
 
   /**
+   * Updates NDC pointer coordinates from a PointerEvent.
    * @param {PointerEvent} event
+   * @returns {boolean}
    */
-  _handlePointerMove(event) {
+  _updatePointerNDC(event) {
     if (!this.canvas) {
-      return;
+      return false;
     }
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
-      return;
+      return false;
     }
     this._pointerNDC.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     this._pointerNDC.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    this._pointerActive = true;
+    return true;
+  }
+
+  /**
+   * @param {PointerEvent} event
+   */
+  _handlePointerDown(event) {
+    if (event.button !== 0 && event.pointerType === 'mouse') {
+      return;
+    }
+    this._activePointerId = event.pointerId;
+    this._pointerDownX = event.clientX;
+    this._pointerDownY = event.clientY;
+  }
+
+  /**
+   * @param {PointerEvent} event
+   */
+  _handlePointerMove(event) {
+    if (this._updatePointerNDC(event)) {
+      this._pointerActive = true;
+    }
+  }
+
+  /**
+   * Selects a floating card when a clean tap/click (< 6px drag) hits it.
+   * @param {PointerEvent} event
+   */
+  _handlePointerUp(event) {
+    if (this._activePointerId !== event.pointerId) {
+      return;
+    }
+    this._activePointerId = null;
+
+    const travel = Math.hypot(
+      event.clientX - this._pointerDownX,
+      event.clientY - this._pointerDownY
+    );
+    if (travel >= CLICK_MAX_TRAVEL_PX) {
+      return;
+    }
+
+    if (
+      this._inspecting ||
+      this._flipAnimator.isActive() ||
+      this.experience.isInspecting ||
+      this.experience.isStarted === false
+    ) {
+      return;
+    }
+
+    const camera = this.experience.camera?.instance;
+    if (!camera || !this._updatePointerNDC(event) || this._visibleMeshes.length === 0) {
+      return;
+    }
+
+    this._raycaster.setFromCamera(this._pointerNDC, camera);
+    this._rayHits.length = 0;
+    this._raycaster.intersectObjects(this._visibleMeshes, false, this._rayHits);
+
+    if (this._rayHits.length > 0) {
+      const hitCard = this._rayHits[0].object.userData?.card;
+      if (hitCard && !hitCard.retiring && !hitCard.inspectionHidden) {
+        this.experience.openCard?.(hitCard);
+      }
+    }
   }
 
   _handlePointerLeave() {
     this._pointerActive = false;
+    this._activePointerId = null;
     this._pointerNDC.set(99, 99);
     this._setCursorPointer(false);
+  }
+
+  /**
+   * @param {PointerEvent} event
+   */
+  _handlePointerCancel(event) {
+    if (this._activePointerId === event.pointerId) {
+      this._activePointerId = null;
+    }
   }
 
   /**
@@ -250,7 +359,7 @@ export default class FloatingCards {
    * @param {number} sx
    * @param {number} sz
    * @param {number} slot
-   * @returns {{ x: number, z: number, yaw: number, texIdx: number }}
+   * @returns {{ x: number, z: number, yaw: number, texIdx: number, slotSeed: number }}
    */
   _computeSlotPlacement(sx, sz, slot) {
     const u = hashSector(sx, sz, slot, 1);
@@ -263,20 +372,21 @@ export default class FloatingCards {
     let localZ;
 
     if (splitHorizontal) {
-      // Half A: x in [2.5 .. 7.0], Half B: x in [11.0 .. 15.5]
       localX = slot === 0 ? 2.5 + u * 4.5 : 11.0 + u * 4.5;
       localZ = 2.5 + v * (SECTOR_SIZE - 5.0);
     } else {
-      // Half A: z in [2.5 .. 7.0], Half B: z in [11.0 .. 15.5]
       localX = 2.5 + u * (SECTOR_SIZE - 5.0);
       localZ = slot === 0 ? 2.5 + v * 4.5 : 11.0 + v * 4.5;
     }
+
+    const slotSeed = Math.floor(t * 1000003);
 
     return {
       x: sx * SECTOR_SIZE + localX,
       z: sz * SECTOR_SIZE + localZ,
       yaw: (w - 0.5) * Math.PI * 0.72,
       texIdx: Math.floor(t * TEXTURE_PALETTE_COUNT),
+      slotSeed,
     };
   }
 
@@ -307,6 +417,8 @@ export default class FloatingCards {
       return;
     }
 
+    const catalog = this.experience.imageCatalog;
+
     for (let i = 0; i < this._sectorOffsets.length; i++) {
       const offset = this._sectorOffsets[i];
       const sx = centerSx + offset.dsx;
@@ -318,7 +430,11 @@ export default class FloatingCards {
           continue;
         }
 
-        const { x, z, yaw, texIdx } = this._computeSlotPlacement(sx, sz, slot);
+        const { x, z, yaw, texIdx, slotSeed } = this._computeSlotPlacement(
+          sx,
+          sz,
+          slot
+        );
         const dx = x - boatX;
         const dz = z - boatZ;
         if (dx * dx + dz * dz > ACTIVE_RADIUS_SQ) {
@@ -329,7 +445,40 @@ export default class FloatingCards {
           continue;
         }
 
-        freeCard.activate(x, z, yaw, texIdx, key);
+        let catalogEntry = null;
+        let resolvedTexIdx = texIdx;
+        let materialOverride = null;
+
+        if (catalog) {
+          catalogEntry = catalog.getEntry(slotSeed);
+          if (catalogEntry) {
+            resolvedTexIdx = catalogEntry.paletteIndex ?? texIdx;
+            const targetCard = freeCard;
+            const targetEntry = catalogEntry;
+            materialOverride = catalog.getMaterialForEntry(
+              catalogEntry,
+              this._textureBundle.materials,
+              (loadedMaterial) => {
+                if (
+                  targetCard.active &&
+                  targetCard.catalogEntry === targetEntry
+                ) {
+                  targetCard.setMaterial(loadedMaterial);
+                }
+              }
+            );
+          }
+        }
+
+        freeCard.activate(
+          x,
+          z,
+          yaw,
+          resolvedTexIdx,
+          key,
+          catalogEntry,
+          materialOverride
+        );
         this._occupiedKeys.add(key);
 
         freeCard = this._acquireFreeCard();
@@ -338,6 +487,73 @@ export default class FloatingCards {
         }
       }
     }
+  }
+
+  /**
+   * Builds the 2D modal display payload for a selected card.
+   * @param {FloatingCard} card
+   * @returns {{ title: string, photographer: string, license: string, hueHex: string, imageSrc: string }}
+   */
+  getModalPayload(card) {
+    const entry = card?.catalogEntry;
+    const paletteIndex = entry?.paletteIndex ?? 0;
+    const catalog = this.experience.imageCatalog;
+
+    const imageSrc = catalog?.getModalImageSrc
+      ? catalog.getModalImageSrc(entry, renderHighResCardDataUrl)
+      : renderHighResCardDataUrl(paletteIndex);
+
+    return {
+      title: entry?.title ?? 'Aqua Splash Horizon',
+      photographer: entry?.photographer ?? 'Aqua Splash Archive',
+      license: entry?.license ?? 'Curated Aqua Archive',
+      hueHex: entry?.hueHex ?? '#85CED1',
+      imageSrc,
+    };
+  }
+
+  /**
+   * Begins the 3D-to-2D inspection flip from the ocean up to camera center.
+   * @param {FloatingCard} card
+   * @param {(payload: object) => void} [onArrived]
+   * @returns {object}
+   */
+  beginInspect(card, onArrived) {
+    const payload = this.getModalPayload(card);
+    const camera = this.experience.camera?.instance;
+
+    this._inspecting = true;
+    this._setCursorPointer(false);
+
+    if (!camera || !card) {
+      this._inspecting = false;
+      onArrived?.(payload);
+      return payload;
+    }
+
+    this._flipAnimator.beginFlipToCamera(card, camera, () => {
+      onArrived?.(payload);
+    });
+    return payload;
+  }
+
+  /**
+   * Reverses the 3D flip animation back onto the ocean surface.
+   * @param {() => void} [onReturned]
+   */
+  endInspect(onReturned) {
+    this._flipAnimator.beginFlipToWater(() => {
+      this._inspecting = false;
+      onReturned?.();
+    });
+  }
+
+  /**
+   * Returns true while a card is being flipped or viewed in modal inspection.
+   * @returns {boolean}
+   */
+  isInspecting() {
+    return this._inspecting || this._flipAnimator.isActive();
   }
 
   /**
@@ -371,7 +587,7 @@ export default class FloatingCards {
   }
 
   /**
-   * Updates card recycling, frustum culling, pointer raycast hover, and wave buoyancy.
+   * Updates card recycling, frustum culling, flip animation, pointer hover, and wave buoyancy.
    * @param {number} delta - Frame delta in seconds.
    * @param {number} elapsed - Total elapsed time in seconds.
    */
@@ -382,10 +598,10 @@ export default class FloatingCards {
     const ocean = this.experience.world?.ocean;
     const camera = this.experience.camera?.instance;
 
-    // 1. Retire cards beyond RECYCLE_RADIUS so slots recycle into forward sectors.
+    // 1. Retire cards beyond RECYCLE_RADIUS (never retire the card currently under inspection).
     for (let i = 0; i < POOL_SIZE; i++) {
       const card = this._pool[i];
-      if (!card.active || card.retiring) {
+      if (!card.active || card.retiring || card.inspectionHidden) {
         continue;
       }
       const dx = card.worldX - boatX;
@@ -435,16 +651,25 @@ export default class FloatingCards {
 
     this._visibleCount = this._visibleMeshes.length;
 
-    // 5. Raycast against visible cards for hover highlight and pointer cursor.
+    // 5. Advance any active 3D-to-2D flip transition.
+    this._flipAnimator.update(delta, elapsed, camera, ocean);
+
+    // 6. Raycast against visible cards when not inspecting.
     let hoveredAny = false;
-    if (this._pointerActive && camera && this._visibleMeshes.length > 0) {
+    if (
+      !this._inspecting &&
+      !this._flipAnimator.isActive() &&
+      this._pointerActive &&
+      camera &&
+      this._visibleMeshes.length > 0
+    ) {
       this._raycaster.setFromCamera(this._pointerNDC, camera);
       this._rayHits.length = 0;
       this._raycaster.intersectObjects(this._visibleMeshes, false, this._rayHits);
 
       if (this._rayHits.length > 0) {
         const hitCard = this._rayHits[0].object.userData?.card;
-        if (hitCard && !hitCard.retiring) {
+        if (hitCard && !hitCard.retiring && !hitCard.inspectionHidden) {
           hitCard.hovered = true;
           hoveredAny = true;
         }
@@ -459,10 +684,15 @@ export default class FloatingCards {
    */
   destroy() {
     if (this.canvas) {
+      this.canvas.removeEventListener('pointerdown', this._onPointerDown);
       this.canvas.removeEventListener('pointermove', this._onPointerMove);
+      this.canvas.removeEventListener('pointerup', this._onPointerUp);
       this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
+      this.canvas.removeEventListener('pointercancel', this._onPointerCancel);
     }
     this._setCursorPointer(false);
+
+    this._flipAnimator.destroy();
 
     for (let i = 0; i < POOL_SIZE; i++) {
       this._pool[i].deactivate();

@@ -165,6 +165,9 @@ const CARD_SCENES = [
   },
 ];
 
+/** @type {Map<string, string>} */
+const highResDataUrlCache = new Map();
+
 /**
  * Draws gentle stylized wave lines across the lower half of a card canvas.
  * @param {CanvasRenderingContext2D} ctx
@@ -238,20 +241,20 @@ function drawMiniSailboat(ctx, x, y, scale, sailColor, hullColor) {
 }
 
 /**
- * Renders one procedural Aqua Splash miniature artwork onto a 256x192 canvas.
+ * Draws a procedural Aqua Splash scene onto a canvas, scaling cleanly
+ * from the virtual 256x192 artwork coordinate space.
+ * @param {HTMLCanvasElement} canvas
  * @param {object} sceneSpec
  * @param {number} index
- * @returns {THREE.CanvasTexture}
  */
-function createCanvasCardTexture(sceneSpec, index) {
-  const canvas = document.createElement('canvas');
-  canvas.width = TEXTURE_WIDTH;
-  canvas.height = TEXTURE_HEIGHT;
-
+function renderSceneToCanvas(canvas, sceneSpec, index) {
   const ctx = canvas.getContext('2d');
   const w = TEXTURE_WIDTH;
   const h = TEXTURE_HEIGHT;
   const horizonY = Math.round(h * 0.56);
+
+  ctx.save();
+  ctx.scale(canvas.width / w, canvas.height / h);
 
   // Sky gradient
   const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
@@ -384,10 +387,68 @@ function createCanvasCardTexture(sceneSpec, index) {
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, w - 4, h - 4);
 
+  ctx.restore();
+}
+
+/**
+ * Renders one procedural Aqua Splash miniature artwork onto a 256x192 CanvasTexture.
+ * @param {object} sceneSpec
+ * @param {number} index
+ * @returns {THREE.CanvasTexture}
+ */
+function createCanvasCardTexture(sceneSpec, index) {
+  const canvas = document.createElement('canvas');
+  canvas.width = TEXTURE_WIDTH;
+  canvas.height = TEXTURE_HEIGHT;
+
+  renderSceneToCanvas(canvas, sceneSpec, index);
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
   return texture;
+}
+
+/**
+ * Renders a crisp high-resolution data URL (768x576 by default) for the 2D modal
+ * using an internal cache so local catalog cards require zero network fetches.
+ *
+ * @param {number} paletteIndex
+ * @param {number} [width=768]
+ * @param {number} [height=576]
+ * @returns {string}
+ */
+export function renderHighResCardDataUrl(
+  paletteIndex = 0,
+  width = 768,
+  height = 576
+) {
+  const safeIndex =
+    ((Math.floor(paletteIndex) % CARD_SCENES.length) + CARD_SCENES.length) %
+    CARD_SCENES.length;
+  const cacheKey = `${safeIndex}:${width}x${height}`;
+
+  const cached = highResDataUrlCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const sceneSpec = CARD_SCENES[safeIndex];
+  if (typeof document === 'undefined') {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="56%" fill="${sceneSpec.skyTop}"/><rect y="56%" width="100%" height="44%" fill="${sceneSpec.seaTop}"/></svg>`;
+    const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    highResDataUrlCache.set(cacheKey, url);
+    return url;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  renderSceneToCanvas(canvas, sceneSpec, safeIndex);
+
+  const dataUrl = canvas.toDataURL('image/png');
+  highResDataUrlCache.set(cacheKey, dataUrl);
+  return dataUrl;
 }
 
 /**

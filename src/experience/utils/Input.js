@@ -18,6 +18,7 @@ export default class Input {
     this.backward = false;
     this.left = false;
     this.right = false;
+    this.paused = false;
 
     /** @type {Set<string>} */
     this._activeCodes = new Set();
@@ -29,6 +30,26 @@ export default class Input {
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
     window.addEventListener('blur', this._onBlur);
+  }
+
+  /**
+   * Pause or resume keyboard sailing input, clearing active keys when paused.
+   * @param {boolean} paused
+   */
+  setPaused(paused) {
+    this.paused = Boolean(paused);
+    if (this.paused) {
+      this._activeCodes.clear();
+      this._syncFlags();
+    }
+  }
+
+  /**
+   * Return whether keyboard sailing input is currently paused.
+   * @returns {boolean}
+   */
+  isPaused() {
+    return this.paused;
   }
 
   /**
@@ -63,6 +84,10 @@ export default class Input {
    * @private
    */
   _handleKeyDown(event) {
+    if (this.paused) {
+      return;
+    }
+
     if (event.code in KEY_BINDINGS) {
       this._activeCodes.add(event.code);
       this._syncFlags();

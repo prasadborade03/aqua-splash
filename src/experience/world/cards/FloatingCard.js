@@ -58,12 +58,14 @@ export default class FloatingCard {
     this.shadowMesh.position.set(-0.14, 0.012, -0.12);
     this.group.add(this.shadowMesh);
 
-    // Public pool & spatial state
+    // Public pool, catalog, and spatial state
     this.boundingSphere = new THREE.Sphere(
       new THREE.Vector3(),
       CARD_BOUNDING_RADIUS
     );
     this.sectorKey = null;
+    this.catalogEntry = null;
+    this.inspectionHidden = false;
     this.active = false;
     this.retiring = false;
     this.scale = 0;
@@ -87,20 +89,55 @@ export default class FloatingCard {
   }
 
   /**
+   * Assigns an image material to the card's front photo face.
+   * @param {THREE.Material} material
+   */
+  setMaterial(material) {
+    if (material) {
+      this.photoMesh.material = material;
+    }
+  }
+
+  /**
+   * Hides or restores the floating water card during 3D-to-2D modal inspection
+   * without retiring its pool slot or sector assignment.
+   * @param {boolean} hidden
+   */
+  setInspectionHidden(hidden) {
+    this.inspectionHidden = Boolean(hidden);
+    if (this.inspectionHidden) {
+      this.group.visible = false;
+      this.hovered = false;
+    }
+  }
+
+  /**
    * Activates this pooled card at a world XZ slot with smooth scale-in.
    * @param {number} x
    * @param {number} z
    * @param {number} yaw
    * @param {number} textureIndex
    * @param {number | string} sectorKey
+   * @param {object | null} [catalogEntry]
+   * @param {THREE.Material | null} [materialOverride]
    */
-  activate(x, z, yaw, textureIndex, sectorKey) {
+  activate(
+    x,
+    z,
+    yaw,
+    textureIndex,
+    sectorKey,
+    catalogEntry = null,
+    materialOverride = null
+  ) {
     this.worldX = x;
     this.worldZ = z;
     this._baseYaw = yaw;
     this._cosYaw = Math.cos(yaw);
     this._sinYaw = Math.sin(yaw);
     this.sectorKey = sectorKey;
+    this.catalogEntry = catalogEntry;
+    this.inspectionHidden = false;
 
     this.active = true;
     this.retiring = false;
@@ -115,7 +152,7 @@ export default class FloatingCard {
       ((textureIndex % this._photoMaterials.length) +
         this._photoMaterials.length) %
       this._photoMaterials.length;
-    this.photoMesh.material = this._photoMaterials[matIndex];
+    this.setMaterial(materialOverride ?? this._photoMaterials[matIndex]);
 
     this.group.position.set(x, 0, z);
     this.group.rotation.y = yaw;
@@ -148,6 +185,8 @@ export default class FloatingCard {
     this.retiring = false;
     this.hovered = false;
     this.proximate = false;
+    this.inspectionHidden = false;
+    this.catalogEntry = null;
     this.sectorKey = null;
     this.scale = 0;
     this._lift = 0;
@@ -162,7 +201,7 @@ export default class FloatingCard {
    * @param {THREE.Frustum | null} frustum
    * @param {number} boatX
    * @param {number} boatZ
-   * @returns {boolean} True when active and inside the camera frustum.
+   * @returns {boolean} True when active, not hidden for inspection, and inside the camera frustum.
    */
   update(delta, elapsed, ocean, frustum, boatX, boatZ) {
     if (!this.active) {
@@ -197,6 +236,11 @@ export default class FloatingCard {
     );
     this.boundingSphere.radius =
       CARD_BOUNDING_RADIUS * (this.scale > 0.5 ? this.scale : 0.5);
+
+    if (this.inspectionHidden) {
+      this.group.visible = false;
+      return false;
+    }
 
     const visible = frustum ? frustum.intersectsSphere(this.boundingSphere) : true;
     this.group.visible = visible;

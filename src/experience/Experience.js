@@ -6,6 +6,7 @@ import Camera from './camera/Camera.js';
 import Renderer from './renderer/Renderer.js';
 import PostProcessing from './postprocessing/PostProcessing.js';
 import World from './world/World.js';
+import ImageCatalogService from '../services/ImageCatalogService.js';
 
 const AQUA_SPLASH_HEX = '#85CED1';
 
@@ -26,18 +27,24 @@ export default class Experience {
     instance = this;
 
     this.canvas = canvas;
+    this.isStarted = false;
+    this.isInspecting = false;
+    this.overlayUI = null;
 
     this.sizes = new Sizes();
     this.time = new Time();
     this.input = new Input();
+    this.input.setPaused(true);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(AQUA_SPLASH_HEX);
     this.scene.fog = new THREE.Fog(AQUA_SPLASH_HEX, 35, 110);
 
+    this.imageCatalog = new ImageCatalogService();
     this.camera = new Camera(this);
     this.world = new World(this);
     this.renderer = new Renderer(this);
+    this.imageCatalog.setRenderer(this.renderer.instance);
     this.postProcessing = new PostProcessing(this);
 
     this._onResize = this.resize.bind(this);
@@ -73,6 +80,80 @@ export default class Experience {
   }
 
   /**
+   * Dismiss landing gate and enable sailing controls.
+   */
+  start() {
+    this.isStarted = true;
+    if (!this.isInspecting) {
+      this.input.setPaused(false);
+    }
+  }
+
+  /**
+   * Open a floating 3D card for inspection, flipping it to camera and presenting the 2D modal.
+   * @param {object} cardData
+   * @param {Function} [onReadyForModal]
+   */
+  openCard(cardData, onReadyForModal) {
+    if (this.isInspecting || !cardData) {
+      return;
+    }
+
+    this.isInspecting = true;
+    this.input.setPaused(true);
+
+    const floatingCards = this.world?.floatingCards;
+    if (!floatingCards?.beginInspect) {
+      this.isInspecting = false;
+      if (this.isStarted) {
+        this.input.setPaused(false);
+      }
+      return;
+    }
+
+    floatingCards.beginInspect(cardData, (arrivedPayload) => {
+      const entry = cardData.catalogEntry || null;
+      const modalPayload =
+        arrivedPayload ||
+        floatingCards.getModalPayload?.(cardData) || {
+          title: entry?.title || 'Aqua Splash Study',
+          photographer: entry?.photographer || 'Aqua Archive',
+          license: entry?.license || 'Curated Aqua Archive',
+          hueHex: entry?.hueHex || '#85CED1',
+          imageSrc: this.imageCatalog?.getModalImageSrc(entry, null) || '',
+        };
+
+      if (typeof onReadyForModal === 'function') {
+        onReadyForModal(modalPayload);
+      }
+      this.overlayUI?.showCardModal?.(modalPayload);
+    });
+  }
+
+  /**
+   * Close the inspected card, flipping it back onto the water before resuming sailing.
+   */
+  closeCard() {
+    if (!this.isInspecting) {
+      return;
+    }
+
+    const floatingCards = this.world?.floatingCards;
+    const finishClose = () => {
+      this.isInspecting = false;
+      if (this.isStarted) {
+        this.input.setPaused(false);
+      }
+    };
+
+    if (floatingCards?.endInspect) {
+      floatingCards.endInspect(finishClose);
+    } else {
+      finishClose();
+    }
+  }
+
+  /**
    * Propagate viewport resize events to camera, renderer, and post-processing.
    */
   resize() {
@@ -87,6 +168,7 @@ export default class Experience {
   update() {
     const { delta, elapsed } = this.time;
 
+    this.imageCatalog.update();
     this.world.update(delta, elapsed);
     this.camera.update(delta);
     this.postProcessing.update(delta, elapsed);
@@ -100,7 +182,9 @@ export default class Experience {
     this.sizes.off('resize', this._onResize);
     this.time.off('tick', this._onTick);
 
+    this.overlayUI?.destroy?.();
     this.qualityControl?.destroy?.();
+    this.imageCatalog?.destroy?.();
     this.world?.destroy?.();
     this.postProcessing?.destroy?.();
     this.renderer?.destroy?.();
