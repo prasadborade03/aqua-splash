@@ -56,6 +56,23 @@ export default class Experience {
   }
 
   /**
+   * Update post-processing quality preset (`'high' | 'medium' | 'low'`).
+   * @param {'high' | 'medium' | 'low'} preset
+   * @returns {'high' | 'medium' | 'low'}
+   */
+  setQuality(preset) {
+    return this.postProcessing.setQuality(preset);
+  }
+
+  /**
+   * Return the active post-processing quality preset.
+   * @returns {'high' | 'medium' | 'low'}
+   */
+  getQuality() {
+    return this.postProcessing.getQuality();
+  }
+
+  /**
    * Propagate viewport resize events to camera, renderer, and post-processing.
    */
   resize() {
@@ -72,6 +89,7 @@ export default class Experience {
 
     this.world.update(delta, elapsed);
     this.camera.update(delta);
+    this.postProcessing.update(delta, elapsed);
     this.postProcessing.render();
   }
 
@@ -82,6 +100,7 @@ export default class Experience {
     this.sizes.off('resize', this._onResize);
     this.time.off('tick', this._onTick);
 
+    this.qualityControl?.destroy?.();
     this.world?.destroy?.();
     this.postProcessing?.destroy?.();
     this.renderer?.destroy?.();

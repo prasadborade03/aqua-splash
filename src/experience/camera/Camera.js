@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+const CAMERA_FOV = 36;
 const MAX_AZIMUTH_OFFSET = 0.55;
 const MIN_ELEVATION_RAD = THREE.MathUtils.degToRad(35);
 const MAX_ELEVATION_RAD = THREE.MathUtils.degToRad(58);
@@ -7,10 +8,12 @@ const DRAG_SENSITIVITY_X = 0.0045;
 const DRAG_SENSITIVITY_Y = 0.0035;
 const ORBIT_DAMP_SPEED = 10;
 const ORBIT_RETURN_SPEED = 1.6;
+const MIN_FOCAL_SCREEN_Y = 0.2;
+const MAX_FOCAL_SCREEN_Y = 0.8;
 
 /**
- * High-angle ~45-degree diorama camera that smoothly tracks the player's boat
- * with an optional, gently auto-returning mouse-drag orbit offset.
+ * 45mm f/2.8 diorama camera (36-deg FOV, ~44.1-deg high angle) with smooth damped
+ * spring following, dynamic focal-plane projection, and subtle pointer-drag orbit.
  */
 export default class Camera {
   /**
@@ -23,13 +26,19 @@ export default class Camera {
     this.canvas = experience.canvas || null;
 
     this.followSpeed = 6;
-    this.offset = new THREE.Vector3(0, 15, 15);
+    this.offset = new THREE.Vector3(0, 16, 16.5);
     this.targetOffsetY = 0.5;
 
     this.target = new THREE.Vector3(0, this.targetOffsetY, 0);
     this._desiredPosition = new THREE.Vector3();
     this._desiredTarget = new THREE.Vector3();
     this._orbitOffset = new THREE.Vector3().copy(this.offset);
+    this._positionVelocity = new THREE.Vector3();
+    this._targetVelocity = new THREE.Vector3();
+    this._projVec = new THREE.Vector3();
+
+    this._focalScreenY = 0.5;
+    this._focalDistance = this.offset.length();
 
     this._isDragging = false;
     this._activePointerId = null;
@@ -41,14 +50,17 @@ export default class Camera {
     this._currentElevation = 0;
 
     this.instance = new THREE.PerspectiveCamera(
-      40,
+      CAMERA_FOV,
       this.sizes.width / Math.max(this.sizes.height, 1),
       0.1,
       250
     );
     this.instance.position.copy(this.offset);
     this.instance.lookAt(this.target);
+    this.instance.updateMatrixWorld();
     this.scene.add(this.instance);
+
+    this._updateFocalMetrics();
 
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
@@ -60,6 +72,64 @@ export default class Camera {
       this.canvas.addEventListener('pointerup', this._onPointerUp);
       this.canvas.addEventListener('pointercancel', this._onPointerUp);
     }
+  }
+
+  /**
+   * Return the projected vertical focal-plane coordinate in UV space [0.2, 0.8].
+   * @returns {number}
+   */
+  getFocalScreenY() {
+    return this._focalScreenY;
+  }
+
+  /**
+   * Return the world-space distance between camera and focal target.
+   * @returns {number}
+   */
+  getFocalDistance() {
+    return this._focalDistance;
+  }
+
+  /**
+   * Project the active focal target into screen UV Y and compute focal distance.
+   * @private
+   */
+  _updateFocalMetrics() {
+    this.instance.updateMatrixWorld();
+    this._projVec.copy(this.target).project(this.instance);
+    const uvY = (this._projVec.y + 1) * 0.5;
+    this._focalScreenY = THREE.MathUtils.clamp(uvY, MIN_FOCAL_SCREEN_Y, MAX_FOCAL_SCREEN_Y);
+    this._focalDistance = this.instance.position.distanceTo(this.target);
+  }
+
+  /**
+   * Step a critically damped spring on a Vector3 in-place with zero allocations.
+   * @param {THREE.Vector3} current
+   * @param {THREE.Vector3} goal
+   * @param {THREE.Vector3} velocity
+   * @param {number} omega
+   * @param {number} delta
+   * @private
+   */
+  _stepSpring(current, goal, velocity, omega, delta) {
+    const dt = Math.min(Math.max(delta, 0), 0.1);
+    const exp = Math.exp(-omega * dt);
+
+    const cx = current.x - goal.x;
+    const cy = current.y - goal.y;
+    const cz = current.z - goal.z;
+
+    const tx = (velocity.x + omega * cx) * dt;
+    const ty = (velocity.y + omega * cy) * dt;
+    const tz = (velocity.z + omega * cz) * dt;
+
+    velocity.x = (velocity.x - omega * tx) * exp;
+    velocity.y = (velocity.y - omega * ty) * exp;
+    velocity.z = (velocity.z - omega * tz) * exp;
+
+    current.x = goal.x + (cx + tx) * exp;
+    current.y = goal.y + (cy + ty) * exp;
+    current.z = goal.z + (cz + tz) * exp;
   }
 
   /**
@@ -184,10 +254,12 @@ export default class Camera {
   resize() {
     this.instance.aspect = this.sizes.width / Math.max(this.sizes.height, 1);
     this.instance.updateProjectionMatrix();
+    this._updateFocalMetrics();
   }
 
   /**
-   * Smoothly follow the boat position using frame-rate-independent damping.
+   * Smoothly follow the boat position using critically damped spring interpolation
+   * and update the projected boat focal plane coordinate.
    * @param {number} delta - Elapsed frame time in seconds.
    */
   update(delta) {
@@ -196,19 +268,27 @@ export default class Camera {
     const boatGroup = this.experience.world?.boat?.group;
     if (!boatGroup) {
       this.instance.lookAt(this.target);
+      this._updateFocalMetrics();
       return;
     }
 
-    const damping = 1 - Math.exp(-this.followSpeed * delta);
     const boatPos = boatGroup.position;
+    const omega = this.followSpeed * 1.4;
 
     this._desiredTarget.set(boatPos.x, boatPos.y + this.targetOffsetY, boatPos.z);
-    this.target.lerp(this._desiredTarget, damping);
+    this._stepSpring(this.target, this._desiredTarget, this._targetVelocity, omega, delta);
 
     this._desiredPosition.copy(boatPos).add(this._orbitOffset);
-    this.instance.position.lerp(this._desiredPosition, damping);
+    this._stepSpring(
+      this.instance.position,
+      this._desiredPosition,
+      this._positionVelocity,
+      omega,
+      delta
+    );
 
     this.instance.lookAt(this.target);
+    this._updateFocalMetrics();
   }
 
   /**

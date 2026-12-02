@@ -38,6 +38,33 @@
 
       <footer class="overlay__footer">
         <p class="controls-hint">WASD or Arrow keys to sail</p>
+
+        <div class="quality-control" role="group" aria-label="Graphics quality">
+          <button
+            type="button"
+            class="quality-control__btn is-active"
+            data-quality="high"
+            aria-pressed="true"
+          >
+            High
+          </button>
+          <button
+            type="button"
+            class="quality-control__btn"
+            data-quality="medium"
+            aria-pressed="false"
+          >
+            Medium
+          </button>
+          <button
+            type="button"
+            class="quality-control__btn"
+            data-quality="low"
+            aria-pressed="false"
+          >
+            Low
+          </button>
+        </div>
       </footer>
     </main>
 
