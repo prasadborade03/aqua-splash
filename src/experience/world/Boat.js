@@ -3,8 +3,8 @@ import * as THREE from 'three';
 /**
  * Low-poly stylized sailboat controlled via WASD / Arrow keys.
  *
- * Exposes `this.group` (bow facing local -Z) for Camera tracking and
- * World coordinate queries.
+ * Exposes `this.group` (bow facing local -Z) for Camera tracking,
+ * 4-point wave buoyancy against Ocean, and soft radial shoreline pushback.
  */
 export default class Boat {
   /**
@@ -17,7 +17,7 @@ export default class Boat {
     this.group = new THREE.Group();
     this.group.name = 'PlayerBoat';
 
-    // Child group handles gentle pitch, roll, and bobbing without disturbing yaw.
+    // Child group handles gentle pitch, roll, and heave tilt without disturbing yaw.
     this.visualGroup = new THREE.Group();
     this.group.add(this.visualGroup);
 
@@ -25,10 +25,12 @@ export default class Boat {
     this._geometries = [];
     this._materials = [];
 
-    // Movement state
+    // Collision & buoyancy state
+    this.radius = 1.25;
     this.yaw = 0;
     this.speed = 0;
     this.angularVelocity = 0;
+    this._heaveY = 0;
     this._roll = 0;
     this._pitch = 0;
 
@@ -192,7 +194,9 @@ export default class Boat {
     this.visualGroup.add(roof);
 
     // Tiny teal porthole accents on both sides of the cabin.
-    const portholeGeo = this._trackGeometry(new THREE.CylinderGeometry(0.08, 0.08, 0.72, 12));
+    const portholeGeo = this._trackGeometry(
+      new THREE.CylinderGeometry(0.08, 0.08, 0.72, 12)
+    );
     const porthole = new THREE.Mesh(portholeGeo, tealAccentMaterial);
     porthole.rotation.z = Math.PI / 2;
     porthole.position.set(0, 0.63, 0.44);
@@ -200,13 +204,17 @@ export default class Boat {
     this.visualGroup.add(porthole);
 
     // Wooden mast & boom.
-    const mastGeo = this._trackGeometry(new THREE.CylinderGeometry(0.045, 0.06, 2.25, 10));
+    const mastGeo = this._trackGeometry(
+      new THREE.CylinderGeometry(0.045, 0.06, 2.25, 10)
+    );
     const mast = new THREE.Mesh(mastGeo, woodMaterial);
     mast.position.set(0, 1.52, -0.18);
     this._enableShadows(mast);
     this.visualGroup.add(mast);
 
-    const boomGeo = this._trackGeometry(new THREE.CylinderGeometry(0.03, 0.035, 1.15, 8));
+    const boomGeo = this._trackGeometry(
+      new THREE.CylinderGeometry(0.03, 0.035, 1.15, 8)
+    );
     const boom = new THREE.Mesh(boomGeo, woodMaterial);
     boom.rotation.x = Math.PI / 2;
     boom.position.set(0, 1.0, 0.36);
@@ -276,7 +284,64 @@ export default class Boat {
   }
 
   /**
-   * Reads input and updates smooth boat steering, velocity, tilt, and wave bobbing.
+   * Resolves shoreline collisions against island colliders with gentle
+   * radial pushback and tangential sliding.
+   * @param {number} delta
+   * @param {number} forwardX
+   * @param {number} forwardZ
+   */
+  _resolveIslandCollisions(delta, forwardX, forwardZ) {
+    const colliders = this.experience.world?.island?.getColliders?.();
+    if (!colliders || colliders.length === 0) {
+      return;
+    }
+
+    const pushLerp = Math.max(1 - Math.exp(-16 * delta), 0.35);
+
+    for (let i = 0; i < colliders.length; i++) {
+      const col = colliders[i];
+      const dx = this.group.position.x - col.x;
+      const dz = this.group.position.z - col.z;
+      const minDist = this.radius + col.radius;
+      const distSq = dx * dx + dz * dz;
+
+      if (distSq >= minDist * minDist) {
+        continue;
+      }
+
+      const dist = Math.sqrt(distSq);
+      const nx = dist > 1e-5 ? dx / dist : 0;
+      const nz = dist > 1e-5 ? dz / dist : 1;
+      const overlap = minDist - dist;
+
+      // Soft radial pushback out of the shallow shoreline.
+      const correction = overlap * pushLerp;
+      this.group.position.x += nx * correction;
+      this.group.position.z += nz * correction;
+
+      // Remove inward radial velocity so the boat glides smoothly around the island.
+      const vx = forwardX * this.speed;
+      const vz = forwardZ * this.speed;
+      const radialSpeed = vx * nx + vz * nz;
+
+      if (radialSpeed < 0) {
+        const slideVx = vx - nx * radialSpeed;
+        const slideVz = vz - nz * radialSpeed;
+        const tangentForwardSpeed = slideVx * forwardX + slideVz * forwardZ;
+        this.speed = tangentForwardSpeed * 0.92;
+
+        // Apply residual lateral slide along the shoreline tangent.
+        const lateralX = slideVx - forwardX * tangentForwardSpeed;
+        const lateralZ = slideVz - forwardZ * tangentForwardSpeed;
+        this.group.position.x += lateralX * delta * 0.6;
+        this.group.position.z += lateralZ * delta * 0.6;
+      }
+    }
+  }
+
+  /**
+   * Reads input and updates smooth boat steering, velocity, island collision,
+   * 4-point wave buoyancy, and tilt.
    * @param {number} delta - Frame delta in seconds.
    * @param {number} elapsed - Total elapsed time in seconds.
    */
@@ -316,20 +381,64 @@ export default class Boat {
     this.group.rotation.y = this.yaw;
 
     // Move along boat's local -Z heading: (-sin(yaw), 0, -cos(yaw)).
-    const forwardX = -Math.sin(this.yaw);
-    const forwardZ = -Math.cos(this.yaw);
+    const cosYaw = Math.cos(this.yaw);
+    const sinYaw = Math.sin(this.yaw);
+    const forwardX = -sinYaw;
+    const forwardZ = -cosYaw;
+
     this.group.position.x += forwardX * this.speed * delta;
     this.group.position.z += forwardZ * this.speed * delta;
 
-    // Gentle vertical wave bobbing.
-    this.group.position.y = Math.sin(elapsed * 2.2) * 0.06;
+    // Soft radial shoreline pushback against island colliders.
+    this._resolveIslandCollisions(delta, forwardX, forwardZ);
 
-    // Subtle banking roll when turning + mild bow lift when accelerating forward.
-    const targetRoll =
-      this.angularVelocity * 0.09 + Math.sin(elapsed * 1.6) * 0.022;
+    // 4-point wave buoyancy sampling in world XZ (zero allocations).
+    const ocean = this.experience.world?.ocean;
+    let targetHeave = 0;
+    let wavePitch = 0;
+    let waveRoll = 0;
+
+    if (ocean) {
+      const px = this.group.position.x;
+      const pz = this.group.position.z;
+
+      // Local bow (0, -1.2), stern (0, +1.0), port (-0.55, 0), starboard (+0.55, 0)
+      const bowH = ocean.sampleHeight(
+        px - 1.2 * sinYaw,
+        pz - 1.2 * cosYaw,
+        elapsed
+      );
+      const sternH = ocean.sampleHeight(
+        px + 1.0 * sinYaw,
+        pz + 1.0 * cosYaw,
+        elapsed
+      );
+      const portH = ocean.sampleHeight(
+        px - 0.55 * cosYaw,
+        pz + 0.55 * sinYaw,
+        elapsed
+      );
+      const starboardH = ocean.sampleHeight(
+        px + 0.55 * cosYaw,
+        pz - 0.55 * sinYaw,
+        elapsed
+      );
+
+      targetHeave = (bowH + sternH + portH + starboardH) * 0.25;
+      wavePitch = (bowH - sternH) / 2.2;
+      waveRoll = -(portH - starboardH) / 1.1;
+    } else {
+      targetHeave = Math.sin(elapsed * 2.2) * 0.06;
+    }
+
+    const heaveLerp = 1 - Math.exp(-9 * delta);
+    this._heaveY += (targetHeave - this._heaveY) * heaveLerp;
+    this.group.position.y = this._heaveY;
+
+    // Combine wave slope pitch/roll with subtle acceleration lift and turning bank.
+    const targetRoll = waveRoll * 0.8 + this.angularVelocity * 0.09;
     const targetPitch =
-      (this.speed / this._maxForwardSpeed) * 0.055 +
-      Math.cos(elapsed * 2.2) * 0.02;
+      wavePitch * 0.85 + (this.speed / this._maxForwardSpeed) * 0.055;
 
     const tiltLerp = 1 - Math.exp(-8 * delta);
     this._roll += (targetRoll - this._roll) * tiltLerp;

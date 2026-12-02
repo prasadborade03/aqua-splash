@@ -3,10 +3,11 @@ import Ocean from './Ocean.js';
 import Boat from './Boat.js';
 import FloatingCards from './FloatingCards.js';
 import Island from './Island.js';
+import WakeParticles from './WakeParticles.js';
 
 /**
  * Coordinates the 3D scene contents: sunlit lighting, ocean, boat,
- * and future interactive world elements (floating cards and islands).
+ * wake foam particles, starter island, and future floating cards.
  */
 export default class World {
   /**
@@ -28,6 +29,7 @@ export default class World {
       sunDirection: this._sunDirection,
     });
     this.boat = new Boat(this.experience);
+    this.wakeParticles = new WakeParticles(this.experience);
     this.floatingCards = new FloatingCards(this.experience);
     this.island = new Island(this.experience);
   }
@@ -70,6 +72,13 @@ export default class World {
   update(delta, elapsed) {
     this.boat.update(delta, elapsed);
     this.ocean.update(delta, elapsed);
+    this.wakeParticles.update(
+      delta,
+      elapsed,
+      this.boat.group.position,
+      this.boat.yaw,
+      this.boat.speed
+    );
     this.floatingCards.update(delta, elapsed);
     this.island.update(delta, elapsed);
 
@@ -92,6 +101,7 @@ export default class World {
   destroy() {
     this.ocean?.destroy();
     this.boat?.destroy();
+    this.wakeParticles?.destroy();
     this.floatingCards?.destroy();
     this.island?.destroy();
 
