@@ -31,7 +31,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Quicksand:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Quicksand:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -39,14 +39,31 @@
     <canvas class="webgl"></canvas>
 
     <main class="overlay" aria-label="Aqua Splash">
-      <header class="overlay__header">
-        <h1>Aqua Splash</h1>
-        <p class="tagline">An ocean of endless discovery.</p>
-      </header>
+      <div class="overlay__top">
+        <header class="overlay__header">
+          <h1>Aqua Splash</h1>
+          <p class="tagline">An ocean of endless discovery.</p>
+        </header>
+
+        <aside
+          class="pantone-card"
+          aria-label="Pantone Color of the Year 2027: Aqua Splash, PANTONE 14-4812, #85CED1"
+        >
+          <div class="pantone-card__swatch">
+            <span class="pantone-card__swatch-label">
+              Color of the Year<br />2027
+            </span>
+          </div>
+          <div class="pantone-card__body">
+            <p class="pantone-card__name">Aqua Splash</p>
+            <p class="pantone-card__code">
+              PANTONE: 14-4812<br />#85CED1
+            </p>
+          </div>
+        </aside>
+      </div>
 
       <footer class="overlay__footer">
-        <p class="controls-hint">WASD / Arrows to sail • Shift to boost • Click any card</p>
-
         <div class="quality-control" role="group" aria-label="Graphics quality">
           <button
             type="button"
