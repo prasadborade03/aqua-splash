@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import FloatingCard from './cards/FloatingCard.js';
 import CardFlipAnimator from './cards/CardFlipAnimator.js';
+import CardWakeParticles from './cards/CardWakeParticles.js';
 import {
   createProceduralCardTextures,
   renderHighResCardDataUrl,
@@ -20,6 +21,9 @@ const CLICK_MAX_TRAVEL_PX = 6;
 const SOLVER_ITERATIONS = 3;
 const CARD_MIN_SEPARATION = 1.92;
 const CARD_MIN_SEPARATION_SQ = CARD_MIN_SEPARATION * CARD_MIN_SEPARATION;
+const CONTROLS_CARD_X = -2.35;
+const CONTROLS_CARD_Z = -2.75;
+const CONTROLS_CARD_YAW = 0.12;
 
 /**
  * Deterministic 32-bit integer hash returning [0, 1) for sector/slot placement.
@@ -76,6 +80,98 @@ function createRoundedRectShape(width, height, radius) {
  */
 function encodeSlotKey(sx, sz, slot) {
   return ((sx + 32768) * 65536 + (sz + 32768)) * SLOTS_PER_SECTOR + slot;
+}
+
+/**
+ * Draws a rounded rectangle path on a 2D canvas context.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} x
+ * @param {number} y
+ * @param {number} w
+ * @param {number} h
+ * @param {number} r
+ */
+function traceRoundedRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+/**
+ * Generates a crisp high-DPI canvas texture for the physical 3D Controls Card.
+ * @param {THREE.WebGLRenderer | null | undefined} renderer
+ * @returns {THREE.Texture}
+ */
+function createControlsCardTexture(renderer) {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([255, 255, 255, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  const width = 1024;
+  const height = 760;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  // Clean white card face matching the white rounded frame
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle rounded inner border matching the design system corner rounding
+  traceRoundedRect(ctx, 22, 22, width - 44, height - 44, 42);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.08)';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  // Header label
+  ctx.fillStyle = '#000000';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font =
+    '800 32px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText('CONTROLS', width * 0.5, 130);
+
+  // Clean divider rule
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(220, 182);
+  ctx.lineTo(width - 220, 182);
+  ctx.stroke();
+
+  // Crisp black control instructions
+  ctx.fillStyle = '#000000';
+  ctx.font =
+    '700 60px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText('WASD / Arrows to sail', width * 0.5, 300);
+  ctx.fillText('Shift to boost', width * 0.5, 444);
+  ctx.fillText('Click any card', width * 0.5, 588);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  const maxAniso = renderer?.capabilities?.getMaxAnisotropy?.() ?? 1;
+  if (maxAniso > 1) {
+    texture.anisotropy = Math.min(8, maxAniso);
+  }
+  texture.needsUpdate = true;
+  return texture;
 }
 
 /**
@@ -157,6 +253,48 @@ export default class FloatingCards {
       this._pool.push(card);
       this.group.add(card.group);
     }
+
+    // Dedicated reactive 3D floating Controls Card near spawn & boat.
+    this._controlsTexture = createControlsCardTexture(
+      this.experience.renderer?.instance
+    );
+    this._controlsMaterial = new THREE.MeshStandardMaterial({
+      map: this._controlsTexture,
+      roughness: 0.55,
+      metalness: 0.02,
+    });
+    this._controlsCard = new FloatingCard(
+      {
+        frameGeometry: this._frameGeometry,
+        photoGeometry: this._photoGeometry,
+        shadowGeometry: this._shadowGeometry,
+        frameMaterial: this._frameMaterial,
+        shadowMaterial: this._shadowMaterial,
+        photoMaterials: this._textureBundle.materials,
+      },
+      -1
+    );
+    this._controlsCard.isControlsCard = true;
+    this._controlsCard.group.name = 'FloatingControlsCard';
+    this._controlsCard.activate(
+      CONTROLS_CARD_X,
+      CONTROLS_CARD_Z,
+      CONTROLS_CARD_YAW,
+      0,
+      null,
+      null,
+      this._controlsMaterial
+    );
+    this._controlsCard.scale = 1.0;
+    this._controlsCard.group.scale.setScalar(1.0);
+    this.group.add(this._controlsCard.group);
+
+    // Unified card list for physics, wave buoyancy, wake particles, and raycasting.
+    /** @type {FloatingCard[]} */
+    this._allCards = [...this._pool, this._controlsCard];
+
+    // Stylized anime foam & sparkle particles emitted around floating cards.
+    this._cardWakeParticles = new CardWakeParticles(this.experience);
 
     // Track occupied sector slots and pre-computed radial sector scan order.
     /** @type {Set<number>} */
@@ -304,7 +442,18 @@ export default class FloatingCards {
     if (this._rayHits.length > 0) {
       const hitCard = this._rayHits[0].object.userData?.card;
       if (hitCard && !hitCard.retiring && !hitCard.inspectionHidden) {
-        this.experience.openCard?.(hitCard);
+        if (hitCard.isControlsCard) {
+          hitCard.triggerClickPulse?.();
+          this._cardWakeParticles?.emitCardBurst(
+            hitCard,
+            0.95,
+            this._rayHits[0].point.x,
+            this._rayHits[0].point.z,
+            this.experience.time?.elapsed ?? 0
+          );
+        } else {
+          this.experience.openCard?.(hitCard);
+        }
       }
     }
   }
@@ -672,15 +821,18 @@ export default class FloatingCards {
    * Resolves dynamic card drift, boat-hull-to-card collisions (non-penetration +
    * push/spin impulse), card-to-card bumps, and card-to-island shoreline bounds.
    * @param {number} delta
+   * @param {number} [elapsed=0]
    */
-  _resolvePhysics(delta) {
+  _resolvePhysics(delta, elapsed = 0) {
     const dt = Math.min(Math.max(delta, 0), 0.05);
     const boat = this.experience.world?.boat;
     const colliders = this.experience.world?.island?.getColliders?.();
+    const cards = this._allCards;
+    const cardCount = cards.length;
 
     // 1. Integrate card velocity, spin, and water drag.
-    for (let i = 0; i < POOL_SIZE; i++) {
-      this._pool[i].integratePhysics(dt);
+    for (let i = 0; i < cardCount; i++) {
+      cards[i].integratePhysics(dt);
     }
 
     const hullCircles = boat?.getHullCircles?.() || null;
@@ -696,8 +848,8 @@ export default class FloatingCards {
         const boatVx = forwardX * boat.speed;
         const boatVz = forwardZ * boat.speed;
 
-        for (let i = 0; i < POOL_SIZE; i++) {
-          const card = this._pool[i];
+        for (let i = 0; i < cardCount; i++) {
+          const card = cards[i];
           if (
             !card.active ||
             card.retiring ||
@@ -790,6 +942,17 @@ export default class FloatingCards {
                   );
                 }
 
+                if (relVn < -0.35 && card._bumpBurstCooldown <= 0) {
+                  card._bumpBurstCooldown = 0.22;
+                  this._cardWakeParticles?.emitCardBurst(
+                    card,
+                    THREE.MathUtils.clamp(-relVn / 5.5, 0.45, 1.3),
+                    contact.contactX,
+                    contact.contactZ,
+                    elapsed
+                  );
+                }
+
                 boatImpVx = jMag * invMBoat * contact.nx;
                 boatImpVz = jMag * invMBoat * contact.nz;
                 boatYawImp =
@@ -821,14 +984,14 @@ export default class FloatingCards {
       }
 
       // 2b. Card vs. Card collisions so pushed cards bump and spin neighbors.
-      for (let i = 0; i < POOL_SIZE; i++) {
-        const cardA = this._pool[i];
+      for (let i = 0; i < cardCount; i++) {
+        const cardA = cards[i];
         if (!cardA.active || cardA.retiring || cardA.inspectionHidden || cardA.scale < 0.25) {
           continue;
         }
 
-        for (let j = i + 1; j < POOL_SIZE; j++) {
-          const cardB = this._pool[j];
+        for (let j = i + 1; j < cardCount; j++) {
+          const cardB = cards[j];
           if (!cardB.active || cardB.retiring || cardB.inspectionHidden || cardB.scale < 0.25) {
             continue;
           }
@@ -862,6 +1025,18 @@ export default class FloatingCards {
               const midZ = (cardA.worldZ + cardB.worldZ) * 0.5;
               cardA.applyImpulse(-jMag * nx, -jMag * nz, midX, midZ);
               cardB.applyImpulse(jMag * nx, jMag * nz, midX, midZ);
+
+              if (relVn < -0.35) {
+                const intensity = THREE.MathUtils.clamp(-relVn / 4.5, 0.35, 1.1);
+                if (cardA._bumpBurstCooldown <= 0) {
+                  cardA._bumpBurstCooldown = 0.24;
+                  this._cardWakeParticles?.emitCardBurst(cardA, intensity, midX, midZ, elapsed);
+                }
+                if (cardB._bumpBurstCooldown <= 0) {
+                  cardB._bumpBurstCooldown = 0.24;
+                  this._cardWakeParticles?.emitCardBurst(cardB, intensity * 0.8, midX, midZ, elapsed);
+                }
+              }
             }
           }
         }
@@ -869,8 +1044,8 @@ export default class FloatingCards {
 
       // 2c. Card vs. Island shoreline colliders.
       if (colliders && colliders.length > 0) {
-        for (let i = 0; i < POOL_SIZE; i++) {
-          const card = this._pool[i];
+        for (let i = 0; i < cardCount; i++) {
+          const card = cards[i];
           if (!card.active || card.retiring || card.inspectionHidden || card.scale < 0.25) {
             continue;
           }
@@ -910,6 +1085,16 @@ export default class FloatingCards {
                   contact.contactX,
                   contact.contactZ
                 );
+                if (vn > 0.5 && card._bumpBurstCooldown <= 0) {
+                  card._bumpBurstCooldown = 0.24;
+                  this._cardWakeParticles?.emitCardBurst(
+                    card,
+                    THREE.MathUtils.clamp(vn / 4.5, 0.35, 0.9),
+                    contact.contactX,
+                    contact.contactZ,
+                    elapsed
+                  );
+                }
               }
             }
           }
@@ -933,7 +1118,7 @@ export default class FloatingCards {
     const ocean = this.experience.world?.ocean;
     const camera = this.experience.camera?.instance;
 
-    // 1. Retire cards beyond RECYCLE_RADIUS (never retire the card currently under inspection).
+    // 1. Retire pool cards beyond RECYCLE_RADIUS (never retire the persistent Controls Card or inspected card).
     for (let i = 0; i < POOL_SIZE; i++) {
       const card = this._pool[i];
       if (!card.active || card.retiring || card.inspectionHidden) {
@@ -950,7 +1135,7 @@ export default class FloatingCards {
     this._populateSectors(boatX, boatZ);
 
     // 3. Step real-world boat-to-card, card-to-card, and card-to-island physics.
-    this._resolvePhysics(delta);
+    this._resolvePhysics(delta, elapsed);
     if (boatPos) {
       boatX = boatPos.x;
       boatZ = boatPos.z;
@@ -965,10 +1150,11 @@ export default class FloatingCards {
       this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
     }
 
-    // 4. Update all pool cards and collect frustum-visible frame meshes for raycasting.
+    // 5. Update all cards (pool + controls card) and collect frustum-visible frame meshes for raycasting.
     this._visibleMeshes.length = 0;
-    for (let i = 0; i < POOL_SIZE; i++) {
-      const card = this._pool[i];
+    const cards = this._allCards;
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
       const prevKey = card.sectorKey;
       card.hovered = false;
 
@@ -993,10 +1179,13 @@ export default class FloatingCards {
 
     this._visibleCount = this._visibleMeshes.length;
 
-    // 5. Advance any active 3D-to-2D flip transition.
+    // 6. Advance any active 3D-to-2D flip transition.
     this._flipAnimator.update(delta, elapsed, camera, ocean);
 
-    // 6. Raycast against visible cards when not inspecting.
+    // 7. Emit & step minimal anime-style foam & sparkles from visible/nearby floating cards.
+    this._cardWakeParticles?.update(delta, elapsed, cards, boatX, boatZ);
+
+    // 8. Raycast against visible cards when not inspecting.
     let hoveredAny = false;
     if (
       !this._inspecting &&
@@ -1035,14 +1224,19 @@ export default class FloatingCards {
     this._setCursorPointer(false);
 
     this._flipAnimator.destroy();
+    this._cardWakeParticles?.destroy();
 
-    for (let i = 0; i < POOL_SIZE; i++) {
-      this._pool[i].deactivate();
+    for (let i = 0; i < this._allCards.length; i++) {
+      this._allCards[i].deactivate();
     }
+    this._allCards.length = 0;
     this._pool.length = 0;
     this._occupiedKeys.clear();
     this._visibleMeshes.length = 0;
     this._rayHits.length = 0;
+
+    this._controlsMaterial?.dispose();
+    this._controlsTexture?.dispose();
 
     this._frameGeometry.dispose();
     this._photoGeometry.dispose();

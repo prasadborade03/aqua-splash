@@ -86,21 +86,23 @@ export default class FloatingCard {
     this.halfWidth = CARD_HALF_WIDTH;
     this.halfDepth = CARD_HALF_DEPTH;
     this.boundingRadius = CARD_BOUNDING_RADIUS;
+    this.isControlsCard = false;
 
     this._baseYaw = 0;
     this._cosYaw = 1;
     this._sinYaw = 0;
     this._lift = 0;
+    this._heaveY = 0;
+    this._heaveInitialized = false;
+    this._heaveSpeed = 0;
+    this._bobY = 0;
+    this._bobVel = 0;
     this._tiltX = 0;
     this._tiltZ = 0;
     this._impactPitch = 0;
     this._impactRoll = 0;
-
-    // Pre-allocated CPU wave sampling buffer (zero per-frame allocations).
-    this._surfaceSample = {
-      height: 0,
-      normal: new THREE.Vector3(0, 1, 0),
-    };
+    this._wakeAccum = (Math.abs(poolIndex) * 0.37) % 1;
+    this._bumpBurstCooldown = 0;
   }
 
   /**
@@ -163,10 +165,16 @@ export default class FloatingCard {
     this.proximate = false;
     this.scale = 0.001;
     this._lift = 0;
+    this._heaveY = 0;
+    this._heaveInitialized = false;
+    this._heaveSpeed = 0;
+    this._bobY = 0;
+    this._bobVel = 0;
     this._tiltX = 0;
     this._tiltZ = 0;
     this._impactPitch = 0;
     this._impactRoll = 0;
+    this._bumpBurstCooldown = 0;
 
     const matIndex =
       ((textureIndex % this._photoMaterials.length) +
@@ -213,8 +221,14 @@ export default class FloatingCard {
     this.vz = 0;
     this.angularVelocity = 0;
     this._lift = 0;
+    this._heaveY = 0;
+    this._heaveInitialized = false;
+    this._heaveSpeed = 0;
+    this._bobY = 0;
+    this._bobVel = 0;
     this._impactPitch = 0;
     this._impactRoll = 0;
+    this._bumpBurstCooldown = 0;
     this.group.visible = false;
   }
 
@@ -233,6 +247,10 @@ export default class FloatingCard {
   integratePhysics(delta) {
     if (!this.active || this.retiring || this.inspectionHidden) {
       return;
+    }
+
+    if (this._bumpBurstCooldown > 0) {
+      this._bumpBurstCooldown = Math.max(0, this._bumpBurstCooldown - delta);
     }
 
     if (this.vx !== 0 || this.vz !== 0) {
@@ -298,6 +316,24 @@ export default class FloatingCard {
       -0.28,
       0.28
     );
+
+    const impMag = Math.hypot(jx, jz);
+    if (impMag > 0.15) {
+      this._bobVel = THREE.MathUtils.clamp(
+        this._bobVel - Math.min(impMag * 0.14, 0.72),
+        -1.1,
+        1.1
+      );
+    }
+  }
+
+  /**
+   * Triggers a playful water-bounce & rock impulse when non-modal cards (e.g. Controls Card) are clicked.
+   */
+  triggerClickPulse() {
+    this._bobVel = -0.85;
+    this._impactPitch = THREE.MathUtils.clamp(this._impactPitch + 0.14, -0.28, 0.28);
+    this._impactRoll = THREE.MathUtils.clamp(this._impactRoll - 0.10, -0.28, 0.28);
   }
 
   /**
@@ -315,7 +351,8 @@ export default class FloatingCard {
       return false;
     }
 
-    const scaleLerp = 1 - Math.exp(-8.5 * delta);
+    const dt = Math.min(Math.max(delta, 0), 0.05);
+    const scaleLerp = 1 - Math.exp(-8.5 * dt);
 
     if (this.retiring) {
       this.scale += (0 - this.scale) * scaleLerp;
@@ -332,12 +369,12 @@ export default class FloatingCard {
       this.scale += (targetScale - this.scale) * scaleLerp;
 
       const targetLift = this.hovered ? HOVER_LIFT_HEIGHT : 0;
-      this._lift += (targetLift - this._lift) * (1 - Math.exp(-10 * delta));
+      this._lift += (targetLift - this._lift) * (1 - Math.exp(-10 * dt));
     }
 
     this.boundingSphere.center.set(
       this.worldX,
-      0.1 + this._lift,
+      0.1 + this._lift + this._bobY,
       this.worldZ
     );
     this.boundingSphere.radius =
@@ -345,49 +382,101 @@ export default class FloatingCard {
 
     if (this.inspectionHidden) {
       this.group.visible = false;
+      this._heaveInitialized = false;
       return false;
     }
 
     const visible = frustum ? frustum.intersectsSphere(this.boundingSphere) : true;
     this.group.visible = visible;
     if (!visible) {
+      this._heaveInitialized = false;
       return false;
     }
 
-    let waveY = 0;
-    let targetTiltX = 0;
-    let targetTiltZ = 0;
+    // 4-point wave buoyancy sampling in world XZ (bow, stern, port, starboard edges).
+    let targetHeave = 0;
+    let wavePitch = 0;
+    let waveRoll = 0;
 
     if (ocean) {
-      ocean.sampleSurface(
-        this.worldX,
-        this.worldZ,
-        elapsed,
-        this._surfaceSample
+      const s = Math.max(this.scale, 0.5);
+      const sampleW = this.halfWidth * 0.88 * s;
+      const sampleD = this.halfDepth * 0.88 * s;
+
+      const bowH = ocean.sampleHeight(
+        this.worldX - sampleD * this._sinYaw,
+        this.worldZ - sampleD * this._cosYaw,
+        elapsed
       );
-      waveY = this._surfaceSample.height;
+      const sternH = ocean.sampleHeight(
+        this.worldX + sampleD * this._sinYaw,
+        this.worldZ + sampleD * this._cosYaw,
+        elapsed
+      );
+      const portH = ocean.sampleHeight(
+        this.worldX - sampleW * this._cosYaw,
+        this.worldZ + sampleW * this._sinYaw,
+        elapsed
+      );
+      const starboardH = ocean.sampleHeight(
+        this.worldX + sampleW * this._cosYaw,
+        this.worldZ - sampleW * this._sinYaw,
+        elapsed
+      );
 
-      const n = this._surfaceSample.normal;
-      const localNx = n.x * this._cosYaw - n.z * this._sinYaw;
-      const localNz = n.x * this._sinYaw + n.z * this._cosYaw;
-
-      targetTiltX = Math.atan2(localNz, n.y) * 0.9;
-      targetTiltZ = -Math.atan2(localNx, n.y) * 0.9;
+      targetHeave = (bowH + sternH + portH + starboardH) * 0.25;
+      wavePitch = Math.atan2(bowH - sternH, sampleD * 2) * 1.15;
+      waveRoll = -Math.atan2(portH - starboardH, sampleW * 2) * 1.15;
+    } else {
+      targetHeave = Math.sin(elapsed * 2.0 + this._phaseOffset) * 0.05;
     }
 
-    const sway = Math.sin(elapsed * 1.35 + this._phaseOffset) * 0.022;
-    const tiltLerp = 1 - Math.exp(-9 * delta);
-    this._tiltX += (targetTiltX + sway + this._impactPitch - this._tiltX) * tiltLerp;
-    this._tiltZ += (targetTiltZ - sway * 0.7 + this._impactRoll - this._tiltZ) * tiltLerp;
+    const prevHeave = this._heaveY;
+    if (!this._heaveInitialized) {
+      this._heaveY = targetHeave;
+      this._heaveInitialized = true;
+      this._heaveSpeed = 0;
+    } else {
+      const heaveLerp = 1 - Math.exp(-9.5 * dt);
+      this._heaveY += (targetHeave - this._heaveY) * heaveLerp;
+      this._heaveSpeed = dt > 1e-4 ? Math.abs(this._heaveY - prevHeave) / dt : 0;
+    }
 
-    this.group.position.set(this.worldX, waveY + 0.015, this.worldZ);
+    // Damped buoyant spring for bump/click vertical bounce response.
+    if (this._bobY !== 0 || this._bobVel !== 0) {
+      const bobAccel = -42.0 * this._bobY - 5.5 * this._bobVel;
+      this._bobVel += bobAccel * dt;
+      this._bobY = THREE.MathUtils.clamp(this._bobY + this._bobVel * dt, -0.14, 0.24);
+      if (Math.abs(this._bobY) < 1e-4 && Math.abs(this._bobVel) < 1e-4) {
+        this._bobY = 0;
+        this._bobVel = 0;
+      }
+    }
+
+    // Subtle planing pitch/roll while drifting across the water surface.
+    const localVx = this.vx * this._cosYaw - this.vz * this._sinYaw;
+    const localVz = this.vx * this._sinYaw + this.vz * this._cosYaw;
+    const driftPitch = THREE.MathUtils.clamp(-localVz * 0.012, -0.09, 0.09);
+    const driftRoll = THREE.MathUtils.clamp(localVx * 0.012, -0.09, 0.09);
+
+    const sway = Math.sin(elapsed * 1.35 + this._phaseOffset) * 0.022;
+    const tiltLerp = 1 - Math.exp(-9 * dt);
+    const targetPitch = wavePitch + sway + this._impactPitch + driftPitch;
+    const targetRoll = waveRoll - sway * 0.7 + this._impactRoll + driftRoll;
+
+    this._tiltX += (targetPitch - this._tiltX) * tiltLerp;
+    this._tiltZ += (targetRoll - this._tiltZ) * tiltLerp;
+
+    this.group.position.set(this.worldX, this._heaveY + 0.015, this.worldZ);
     this.group.rotation.y = this._baseYaw;
     this.group.scale.setScalar(this.scale);
 
-    this.cardBody.position.y = this._lift;
+    this.cardBody.position.y = this._lift + this._bobY;
     this.cardBody.rotation.set(this._tiltX, 0, this._tiltZ);
 
-    this.shadowMesh.scale.setScalar(1 - this._lift * 0.28);
+    this.shadowMesh.scale.setScalar(
+      THREE.MathUtils.clamp(1 - (this._lift + Math.max(0, this._bobY)) * 0.28, 0.72, 1.12)
+    );
     return true;
   }
 }
