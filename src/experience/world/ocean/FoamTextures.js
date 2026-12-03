@@ -37,6 +37,7 @@ export function createFoamTextures() {
   }
 
   const at = (arr, a, b) => arr[(b & 31) * 32 + (a & 31)];
+  const at16 = (arr, a, b) => arr[(b & 15) * 32 + (a & 15)];
 
   const noiseData = new Uint8Array(NOISE_SIZE * NOISE_SIZE * 4);
   for (let y = 0; y < NOISE_SIZE; y++) {
@@ -54,7 +55,7 @@ export function createFoamTextures() {
         (at(grid, ix, iy) * (1 - u) + at(grid, ix + 1, iy) * u) * (1 - v) +
         (at(grid, ix, iy + 1) * (1 - u) + at(grid, ix + 1, iy + 1) * u) * v;
 
-      // Secondary phase-shifted noise for multi-octave patch breakup.
+      // Secondary phase-shifted 16x16 periodic noise for seamless multi-octave patch breakup.
       const cx2 = x / 16;
       const cy2 = y / 16;
       const ix2 = Math.floor(cx2);
@@ -64,11 +65,11 @@ export function createFoamTextures() {
       const u2 = fx2 * fx2 * (3 - 2 * fx2);
       const v2 = fy2 * fy2 * (3 - 2 * fy2);
       const coarse =
-        (at(gridCoarse, ix2, iy2) * (1 - u2) +
-          at(gridCoarse, ix2 + 1, iy2) * u2) *
+        (at16(gridCoarse, ix2, iy2) * (1 - u2) +
+          at16(gridCoarse, ix2 + 1, iy2) * u2) *
           (1 - v2) +
-        (at(gridCoarse, ix2, iy2 + 1) * (1 - u2) +
-          at(gridCoarse, ix2 + 1, iy2 + 1) * u2) *
+        (at16(gridCoarse, ix2, iy2 + 1) * (1 - u2) +
+          at16(gridCoarse, ix2 + 1, iy2 + 1) * u2) *
           v2;
 
       // Periodic cellular Voronoi ridges in G give lacy foam membranes around irregular holes.
@@ -91,10 +92,11 @@ export function createFoamTextures() {
       }
 
       const ridge = Math.max(0, 1 - (second - first) * 5);
+      const softCaustic = Math.pow(Math.max(0, 1 - (second - first) * 2.6), 1.8);
       const offset = (y * NOISE_SIZE + x) * 4;
       noiseData[offset] = Math.round(n * 255);
       noiseData[offset + 1] = Math.round(ridge * 255);
-      noiseData[offset + 2] = Math.round(random() * 255);
+      noiseData[offset + 2] = Math.round(softCaustic * 255);
       noiseData[offset + 3] = Math.round(coarse * 255);
     }
   }
