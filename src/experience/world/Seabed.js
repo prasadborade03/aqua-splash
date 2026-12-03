@@ -1,5 +1,18 @@
 import * as THREE from 'three';
 import { SEABED_GLSL } from './ocean/SeabedModel.js';
+import { toThreeColor } from '../utils/color.js';
+
+/**
+ * User-tunable seabed terrain colors & underwater caustic shimmer.
+ */
+export const SEABED_TUNING = {
+  shallowSandColor: '#E6D6AE',  // Warm sunlit shallow sandbanks
+  midReefLightColor: '#9FD6CE', // Light aqua-mint reef shelves
+  midReefTealColor: '#6BBAC0',  // Mid-depth reef slopes
+  deepTrenchColor: '#2B6E87',   // Deep seabed color (lighter so bottom detail reads softly)
+  causticColor: '#E9FBF7',      // Underwater caustic light tint
+  causticStrength: 0.28,        // Brightness of animated seabed caustics (0.0 - 0.6)
+};
 
 const SEABED_SIZE = 220;
 const SEABED_SEGMENTS = 112;
@@ -44,6 +57,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uMidReefTealColor;
   uniform vec3 uDeepTrenchColor;
   uniform vec3 uCausticColor;
+  uniform float uCausticStrength;
   uniform vec3 uSunColor;
   uniform vec3 uSunDirection;
   uniform vec3 uFogColor;
@@ -96,7 +110,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     float c1 = causticPattern(vWorldPos.xz, uTime);
     float c2 = causticPattern(vWorldPos.xz * 1.37 + vec2(4.2, -2.7), uTime * 0.85);
     float caustic = (c1 * 0.62 + c2 * 0.38) * causticDepth * mix(0.45, 1.0, wrapDiffuse);
-    litColor += uCausticColor * caustic * 0.26;
+    litColor += uCausticColor * caustic * uCausticStrength;
 
     // Seamless horizon fog blend matching scene.fog.
     float fogFactor = smoothstep(uFogNear, uFogFar, vViewDist);
@@ -139,11 +153,12 @@ export default class Seabed {
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
-        uShallowSandColor: { value: new THREE.Color('#E6D6AE') },
-        uMidReefLightColor: { value: new THREE.Color('#9FD6CE') },
-        uMidReefTealColor: { value: new THREE.Color('#6BBAC0') },
-        uDeepTrenchColor: { value: new THREE.Color('#134A63') },
-        uCausticColor: { value: new THREE.Color('#E9FBF7') },
+        uShallowSandColor: { value: toThreeColor(SEABED_TUNING.shallowSandColor) },
+        uMidReefLightColor: { value: toThreeColor(SEABED_TUNING.midReefLightColor) },
+        uMidReefTealColor: { value: toThreeColor(SEABED_TUNING.midReefTealColor) },
+        uDeepTrenchColor: { value: toThreeColor(SEABED_TUNING.deepTrenchColor) },
+        uCausticColor: { value: toThreeColor(SEABED_TUNING.causticColor) },
+        uCausticStrength: { value: SEABED_TUNING.causticStrength },
         uSunColor: { value: new THREE.Color('#FFF6E8') },
         uSunDirection: { value: sunDirection.clone().normalize() },
         uFogColor: { value: new THREE.Color(fog?.color ?? '#85CED1') },

@@ -175,7 +175,7 @@ export default class WakeField {
     );
     this._fallbackTexture.needsUpdate = true;
 
-    const rtOptions = {
+    this._rtOptions = {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -183,12 +183,14 @@ export default class WakeField {
       wrapT: THREE.ClampToEdgeWrapping,
       depthBuffer: false,
       stencilBuffer: false,
+      samples: 0,
     };
 
-    this._rtA = new THREE.WebGLRenderTarget(GRID_RES, GRID_RES, rtOptions);
-    this._rtB = new THREE.WebGLRenderTarget(GRID_RES, GRID_RES, rtOptions);
-    this._currentRT = this._rtA;
-    this._nextRT = this._rtB;
+    this._rtA = null;
+    this._rtB = null;
+    this._currentRT = null;
+    this._nextRT = null;
+    this._createTargets();
 
     this._simMaterial = new THREE.ShaderMaterial({
       uniforms: {
@@ -343,11 +345,36 @@ export default class WakeField {
   }
 
   /**
+   * Dispose existing ping-pong render targets cleanly before allocating or tearing down.
+   * @private
+   */
+  _disposeTargets() {
+    this._rtA?.dispose?.();
+    this._rtB?.dispose?.();
+    this._rtA = null;
+    this._rtB = null;
+    this._currentRT = null;
+    this._nextRT = null;
+  }
+
+  /**
+   * Recreate ping-pong simulation render targets after disposing any prior targets.
+   * @private
+   */
+  _createTargets() {
+    this._disposeTargets();
+    this._rtA = new THREE.WebGLRenderTarget(GRID_RES, GRID_RES, this._rtOptions);
+    this._rtB = new THREE.WebGLRenderTarget(GRID_RES, GRID_RES, this._rtOptions);
+    this._currentRT = this._rtA;
+    this._nextRT = this._rtB;
+    this._cleared = false;
+  }
+
+  /**
    * Disposes render targets, simulation shader, and fallback textures.
    */
   destroy() {
-    this._rtA.dispose();
-    this._rtB.dispose();
+    this._disposeTargets();
     this._quadGeo.dispose();
     this._simMaterial.dispose();
     this._fallbackTexture.dispose();

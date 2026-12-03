@@ -9,10 +9,11 @@ const KEY_BINDINGS = {
   ArrowRight: 'right',
   ShiftLeft: 'boost',
   ShiftRight: 'boost',
+  Space: 'boost',
 };
 
 /**
- * Tracks keyboard navigation state for WASD, Arrow keys, and Shift boost.
+ * Tracks keyboard navigation state for WASD, Arrow keys, and Shift / Space boost.
  */
 export default class Input {
   constructor() {
@@ -80,7 +81,10 @@ export default class Input {
     this.backward = this._activeCodes.has('KeyS') || this._activeCodes.has('ArrowDown');
     this.left = this._activeCodes.has('KeyA') || this._activeCodes.has('ArrowLeft');
     this.right = this._activeCodes.has('KeyD') || this._activeCodes.has('ArrowRight');
-    this.boost = this._activeCodes.has('ShiftLeft') || this._activeCodes.has('ShiftRight');
+    this.boost =
+      this._activeCodes.has('ShiftLeft') ||
+      this._activeCodes.has('ShiftRight') ||
+      this._activeCodes.has('Space');
   }
 
   /**
@@ -93,6 +97,9 @@ export default class Input {
     }
 
     if (event.code in KEY_BINDINGS) {
+      if (event.code === 'Space') {
+        event.preventDefault();
+      }
       this._activeCodes.add(event.code);
       this._syncFlags();
     }

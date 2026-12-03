@@ -10,10 +10,13 @@ import {
   TiltShiftFastShader,
 } from './TiltShiftShader.js';
 
+const MAX_POST_WIDTH = 1920;
+const MAX_DPR = 1.5;
+
 const QUALITY_PRESETS = {
   high: {
-    dprCap: 2,
-    samples: 4,
+    dprCap: 1.5,
+    samples: 0,
     bloom: true,
     mode: 'separable',
     halfTaps: 5,
@@ -97,14 +100,66 @@ export default class PostProcessing {
   }
 
   /**
-   * Compute effective DPR clamped by the active quality preset.
+   * Compute effective DPR clamped to `<= 1.5` (`1.0` on Low) and active quality preset.
    * @returns {number}
    * @private
    */
   _getEffectivePixelRatio() {
     const config = QUALITY_PRESETS[this.quality];
-    const nativeDpr = window.devicePixelRatio || 1;
-    return Math.min(nativeDpr, this.experience.sizes.pixelRatio, config.dprCap);
+    const nativeDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    return Math.min(nativeDpr, this.experience.sizes.pixelRatio, config.dprCap, MAX_DPR);
+  }
+
+  /**
+   * Compute internal post-processing render target size capped at 1920px max width
+   * while preserving aspect ratio.
+   * @param {number} width
+   * @param {number} height
+   * @param {number} effectiveDpr
+   * @returns {{ rtWidth: number, rtHeight: number }}
+   * @private
+   */
+  _computeCappedTargetSize(width, height, effectiveDpr) {
+    const rawWidth = Math.max(1, Math.round(width * effectiveDpr));
+    const rawHeight = Math.max(1, Math.round(height * effectiveDpr));
+
+    if (rawWidth <= MAX_POST_WIDTH) {
+      return { rtWidth: rawWidth, rtHeight: rawHeight };
+    }
+
+    const scale = MAX_POST_WIDTH / rawWidth;
+    return {
+      rtWidth: MAX_POST_WIDTH,
+      rtHeight: Math.max(1, Math.round(rawHeight * scale)),
+    };
+  }
+
+  /**
+   * Explicitly dispose every WebGLRenderTarget owned by EffectComposer and its passes.
+   * @private
+   */
+  _disposeRenderTargets() {
+    if (this.composer) {
+      this.composer.renderTarget1?.dispose?.();
+      this.composer.renderTarget2?.dispose?.();
+    }
+
+    for (let i = 0; i < this.passes.length; i += 1) {
+      const pass = this.passes[i];
+      pass.renderTarget?.dispose?.();
+      pass.renderTargetBright?.dispose?.();
+
+      if (Array.isArray(pass.renderTargetsHorizontal)) {
+        for (let j = 0; j < pass.renderTargetsHorizontal.length; j += 1) {
+          pass.renderTargetsHorizontal[j]?.dispose?.();
+        }
+      }
+      if (Array.isArray(pass.renderTargetsVertical)) {
+        for (let j = 0; j < pass.renderTargetsVertical.length; j += 1) {
+          pass.renderTargetsVertical[j]?.dispose?.();
+        }
+      }
+    }
   }
 
   /**
@@ -116,20 +171,24 @@ export default class PostProcessing {
     const { width, height } = this.experience.sizes;
     const config = QUALITY_PRESETS[this.quality];
     const effectiveDpr = this._getEffectivePixelRatio();
+    const { rtWidth, rtHeight } = this._computeCappedTargetSize(width, height, effectiveDpr);
 
-    const maxSamples = renderer.capabilities?.maxSamples ?? 4;
-    const samples = config.samples > 0 ? Math.min(config.samples, maxSamples) : 0;
-
-    const rtWidth = Math.max(1, Math.round(width * effectiveDpr));
-    const rtHeight = Math.max(1, Math.round(height * effectiveDpr));
+    renderer.setPixelRatio(effectiveDpr);
+    renderer.setSize(width, height);
     this._resolution.set(rtWidth, rtHeight);
 
     const renderTarget = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
       type: THREE.HalfFloatType,
-      samples,
+      samples: 0,
     });
 
     const composer = new EffectComposer(renderer, renderTarget);
+    // Render target dimensions are already DPR-scaled and capped; keep composer DPR at 1
+    // so addPass/setSize never double-multiplies framebuffer dimensions.
+    composer._pixelRatio = 1;
+    composer._width = rtWidth;
+    composer._height = rtHeight;
+
     const renderPass = new RenderPass(this.experience.scene, this.experience.camera.instance);
     composer.addPass(renderPass);
     this.passes.push(renderPass);
@@ -184,11 +243,10 @@ export default class PostProcessing {
     this.passes.push(outputPass);
 
     this.composer = composer;
-    this.resize();
   }
 
   /**
-   * Sync per-frame uniforms (boat focal screen Y, time, resolution) without allocations.
+   * Sync per-frame uniforms (boat focal screen Y, time, resolution).
    * @param {number} _delta
    * @param {number} elapsed
    */
@@ -199,7 +257,7 @@ export default class PostProcessing {
 
     const focusY = this.experience.camera.getFocalScreenY?.() ?? 0.5;
 
-    for (let i = 0; i < this._tiltShiftPasses.length; i++) {
+    for (let i = 0; i < this._tiltShiftPasses.length; i += 1) {
       const uniforms = this._tiltShiftPasses[i].uniforms;
       uniforms.uFocusY.value = focusY;
       uniforms.uResolution.value.copy(this._resolution);
@@ -211,7 +269,8 @@ export default class PostProcessing {
   }
 
   /**
-   * Apply the active preset's DPR cap and sync renderer and composer sizes.
+   * Apply the active preset's DPR cap, dispose old render targets before resizing,
+   * and sync renderer and capped composer dimensions.
    */
   resize() {
     const { width, height } = this.experience.sizes;
@@ -221,17 +280,17 @@ export default class PostProcessing {
     renderer.setPixelRatio(effectiveDpr);
     renderer.setSize(width, height);
 
-    this._resolution.set(
-      Math.max(1, Math.round(width * effectiveDpr)),
-      Math.max(1, Math.round(height * effectiveDpr))
-    );
+    const { rtWidth, rtHeight } = this._computeCappedTargetSize(width, height, effectiveDpr);
+    const sizeChanged = rtWidth !== this._resolution.x || rtHeight !== this._resolution.y;
+    this._resolution.set(rtWidth, rtHeight);
 
-    if (this.composer) {
-      this.composer.setPixelRatio(effectiveDpr);
-      this.composer.setSize(width, height);
+    if (this.composer && sizeChanged) {
+      this._disposeRenderTargets();
+      this.composer._pixelRatio = 1;
+      this.composer.setSize(rtWidth, rtHeight);
     }
 
-    for (let i = 0; i < this._tiltShiftPasses.length; i++) {
+    for (let i = 0; i < this._tiltShiftPasses.length; i += 1) {
       this._tiltShiftPasses[i].uniforms.uResolution.value.copy(this._resolution);
     }
   }
@@ -256,7 +315,9 @@ export default class PostProcessing {
    * @private
    */
   _disposePipeline() {
-    for (let i = 0; i < this.passes.length; i++) {
+    this._disposeRenderTargets();
+
+    for (let i = 0; i < this.passes.length; i += 1) {
       this.passes[i].dispose?.();
     }
     this.passes.length = 0;

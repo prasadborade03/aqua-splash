@@ -1,11 +1,119 @@
 import * as THREE from 'three';
+import EventEmitter from '../experience/utils/EventEmitter.js';
 import localCatalog from '../assets/aquaCatalog.json' with { type: 'json' };
 
 const DEFAULT_HUE_HEX = '#85CED1';
 const ALT_HUE_HEX = '#83CFD2';
-const FETCH_TIMEOUT_MS = 3500;
-const LRU_MAX_ENTRIES = 32;
+const FETCH_TIMEOUT_MS = 5000;
+const LRU_MAX_ENTRIES = 100;
 const MAX_CONCURRENT_LOADS = 2;
+const SHARD_PREFETCH_THRESHOLD = 0.8;
+const MAX_DECK_SIZE = 2000;
+
+/**
+ * Fisher-Yates in-place shuffle returning the array.
+ * @template T
+ * @param {T[]} list
+ * @returns {T[]}
+ */
+function fisherYatesShuffle(list) {
+  for (let i = list.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = list[i];
+    list[i] = list[j];
+    list[j] = tmp;
+  }
+  return list;
+}
+
+/**
+ * Group records by category, Fisher-Yates shuffle within each category and
+ * across category order, and interleave round-robin (1 item per category per
+ * round) so consecutive items span distinct categories until buckets exhaust.
+ * @template T
+ * @param {T[]} records
+ * @returns {T[]}
+ */
+export function stratifyByCategory(records) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return [];
+  }
+  if (records.length === 1) {
+    return [records[0]];
+  }
+
+  /** @type {Map<string, T[]>} */
+  const buckets = new Map();
+  for (let i = 0; i < records.length; i += 1) {
+    const item = records[i];
+    if (!item) {
+      continue;
+    }
+    const category = String(item.category || 'general').trim() || 'general';
+    let bucket = buckets.get(category);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(category, bucket);
+    }
+    bucket.push(item);
+  }
+
+  const bucketList = Array.from(buckets.values());
+  for (let i = 0; i < bucketList.length; i += 1) {
+    fisherYatesShuffle(bucketList[i]);
+  }
+  fisherYatesShuffle(bucketList);
+
+  const result = [];
+  let round = 0;
+  let hasMore = true;
+
+  while (hasMore) {
+    hasMore = false;
+    for (let i = 0; i < bucketList.length; i += 1) {
+      const bucket = bucketList[i];
+      if (round < bucket.length) {
+        result.push(bucket[round]);
+        if (round + 1 < bucket.length) {
+          hasMore = true;
+        }
+      }
+    }
+    round += 1;
+  }
+
+  return result;
+}
+
+/**
+ * Strip trailing slashes from a base URL.
+ * @param {string | undefined | null} url
+ * @returns {string}
+ */
+function stripTrailingSlash(url) {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+/**
+ * Resolve a relative asset key or URL against a CDN base URL.
+ * @param {string | null | undefined} value
+ * @param {string} baseUrl
+ * @returns {string | null}
+ */
+function resolveCdnUrl(value, baseUrl) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return trimmed;
+  }
+  const cleaned = trimmed.replace(/^\/+/, '');
+  return baseUrl ? `${baseUrl}/${cleaned}` : cleaned;
+}
 
 /**
  * Convert a `#RRGGBB` hex string to HSL `{ h, s, l }` in degrees / [0, 1].
@@ -63,16 +171,17 @@ function isAquaSplashTone(hex) {
 }
 
 /**
- * Catalog and throttled LRU texture loader for Aqua Splash floating cards.
- * Seeds immediately from `aquaCatalog.json` and optionally enriches from
- * Pexels, Unsplash, or Openverse when configured.
+ * Catalog and throttled 60 FPS LRU texture loader for Aqua Splash floating cards.
+ * Seeds immediately from `aquaCatalog.json`, loads sharded Cloudflare R2 manifests
+ * when `VITE_CDN_BASE_URL` is configured, and enforces a 100-texture GPU LRU cache.
  */
-export default class ImageCatalogService {
+export default class ImageCatalogService extends EventEmitter {
   /**
    * @param {object} [options]
    * @param {THREE.WebGLRenderer | null} [options.renderer]
    */
   constructor({ renderer = null } = {}) {
+    super();
     this.renderer = renderer;
     this._destroyed = false;
 
@@ -84,11 +193,14 @@ export default class ImageCatalogService {
     /** @type {Map<string, { texture: THREE.Texture, material: THREE.MeshStandardMaterial }>} */
     this._lruCache = new Map();
 
+    this._textureLoader = new THREE.TextureLoader();
+    this._textureLoader.setCrossOrigin('anonymous');
+
     /** @type {Map<string, Set<Function>>} */
     this._pendingListeners = new Map();
     /** @type {Array<{ url: string }>} */
     this._loadQueue = [];
-    /** @type {Array<{ url: string, image: HTMLImageElement }>} */
+    /** @type {Array<{ url: string, texture: THREE.Texture }>} */
     this._readyQueue = [];
     this._inFlightCount = 0;
 
@@ -98,8 +210,22 @@ export default class ImageCatalogService {
     /** @type {Map<string, string>} */
     this._modalSrcCache = new Map();
 
+    // Sharded R2 CDN state
+    this._cdnBaseUrl = '';
+    this._cdnActive = false;
+    /** @type {Array<{ index?: number, key?: string, url?: string, count?: number }>} */
+    this._manifestShards = [];
+    /** @type {number[]} */
+    this._unvisitedShardIndices = [];
+    /** @type {Array<object>} */
+    this._cdnDeck = [];
+    this._deckCursor = 0;
+    this._currentShardSize = 0;
+    this._currentShardServedCount = 0;
+    this._prefetchingShard = false;
+
     this._seedLocalManifest();
-    this._fetchOptionalRemoteCatalogs();
+    this._initRemoteCatalogs();
   }
 
   /**
@@ -119,54 +245,74 @@ export default class ImageCatalogService {
       return;
     }
 
-    for (let i = 0; i < localCatalog.length; i++) {
+    for (let i = 0; i < localCatalog.length; i += 1) {
       this._addEntry(localCatalog[i]);
     }
   }
 
   /**
-   * Deduplicate and append a normalized catalog entry.
+   * Normalize a raw catalog record into the canonical card entry shape.
+   * @param {object} raw
+   * @param {number} fallbackIndex
+   * @param {string} [cdnBaseUrl]
+   * @returns {object | null}
+   * @private
+   */
+  _normalizeEntry(raw, fallbackIndex, cdnBaseUrl = '') {
+    if (!raw || typeof raw !== 'object') {
+      return null;
+    }
+
+    const id = String(raw.id || raw.sourceId || `entry-${fallbackIndex}`);
+    const thumbUrl = resolveCdnUrl(raw.thumbUrl, cdnBaseUrl);
+    const fullUrl = resolveCdnUrl(raw.fullUrl, cdnBaseUrl);
+
+    return {
+      id,
+      title: raw.title || 'Aqua Splash Study',
+      photographer: raw.photographer || raw.author || 'Aqua Archive',
+      paletteIndex: Number.isFinite(raw.paletteIndex) ? raw.paletteIndex : fallbackIndex % 14,
+      hueHex: raw.hueHex || raw.dominantHex || (fallbackIndex % 2 === 0 ? DEFAULT_HUE_HEX : ALT_HUE_HEX),
+      license: raw.license || 'Curated Aqua Archive',
+      source: raw.source || 'local',
+      sourceUrl: raw.sourceUrl || null,
+      category: String(raw.category || 'general').trim() || 'general',
+      colorMode: raw.colorMode || 'harmony',
+      thumbUrl,
+      fullUrl,
+    };
+  }
+
+  /**
+   * Deduplicate and append a normalized catalog entry to the local/fallback catalog.
    * @param {object} raw
    * @private
    */
   _addEntry(raw) {
-    if (!raw || typeof raw !== 'object') {
+    const normalized = this._normalizeEntry(raw, this.entries.length);
+    if (!normalized) {
       return;
     }
 
-    const id = String(raw.id || `entry-${this.entries.length}`);
-    const thumbUrl = raw.thumbUrl || null;
-    const fullUrl = raw.fullUrl || null;
-
-    if (this._seenIds.has(id)) {
+    if (this._seenIds.has(normalized.id)) {
       return;
     }
-    if (thumbUrl && this._seenUrls.has(thumbUrl)) {
+    if (normalized.thumbUrl && this._seenUrls.has(normalized.thumbUrl)) {
       return;
     }
-    if (fullUrl && this._seenUrls.has(fullUrl)) {
+    if (normalized.fullUrl && this._seenUrls.has(normalized.fullUrl)) {
       return;
     }
 
-    this._seenIds.add(id);
-    if (thumbUrl) {
-      this._seenUrls.add(thumbUrl);
+    this._seenIds.add(normalized.id);
+    if (normalized.thumbUrl) {
+      this._seenUrls.add(normalized.thumbUrl);
     }
-    if (fullUrl) {
-      this._seenUrls.add(fullUrl);
+    if (normalized.fullUrl) {
+      this._seenUrls.add(normalized.fullUrl);
     }
 
-    this.entries.push({
-      id,
-      title: raw.title || 'Aqua Splash Study',
-      photographer: raw.photographer || 'Aqua Archive',
-      paletteIndex: Number.isFinite(raw.paletteIndex) ? raw.paletteIndex : this.entries.length % 14,
-      hueHex: raw.hueHex || (this.entries.length % 2 === 0 ? DEFAULT_HUE_HEX : ALT_HUE_HEX),
-      license: raw.license || 'Curated Aqua Archive',
-      source: raw.source || 'local',
-      thumbUrl,
-      fullUrl,
-    });
+    this.entries.push(normalized);
   }
 
   /**
@@ -200,12 +346,24 @@ export default class ImageCatalogService {
   }
 
   /**
-   * Optionally query Pexels, Unsplash, or Openverse if enabled by environment variables.
-   * Failures are silently swallowed so local fallback stays seamless.
+   * Initialize sharded R2 CDN loading when `VITE_CDN_BASE_URL` is configured,
+   * otherwise fall back to optional legacy API sources / local catalog.
    * @private
    */
-  _fetchOptionalRemoteCatalogs() {
+  _initRemoteCatalogs() {
     const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
+    const cdnBaseUrl = stripTrailingSlash(env.VITE_CDN_BASE_URL);
+
+    if (cdnBaseUrl) {
+      this._cdnBaseUrl = cdnBaseUrl;
+      this._loadShardedManifest(cdnBaseUrl);
+      return;
+    }
+
+    console.info(
+      `[Catalog] VITE_CDN_BASE_URL is not set; using local fallback catalog (${this.entries.length} entries).`
+    );
+
     const pexelsKey = env.VITE_PEXELS_API_KEY;
     const unsplashKey = env.VITE_UNSPLASH_ACCESS_KEY;
     const enableOpenverse = env.VITE_ENABLE_OPENVERSE === 'true';
@@ -222,6 +380,151 @@ export default class ImageCatalogService {
   }
 
   /**
+   * Fetch `${VITE_CDN_BASE_URL}/manifest.json` and load a random starting shard.
+   * Falls back cleanly to `aquaCatalog.json` on any error.
+   * @param {string} cdnBaseUrl
+   * @private
+   */
+  async _loadShardedManifest(cdnBaseUrl) {
+    const manifest = await this._fetchJsonWithTimeout(`${cdnBaseUrl}/manifest.json`);
+    if (this._destroyed) {
+      return;
+    }
+    if (
+      !manifest ||
+      !Array.isArray(manifest.shards) ||
+      manifest.shards.length === 0
+    ) {
+      console.warn(
+        `[Catalog] Remote manifest unavailable at ${cdnBaseUrl}/manifest.json; falling back to local catalog (${this.entries.length} entries).`
+      );
+      return;
+    }
+
+    this._manifestShards = manifest.shards;
+    this._unvisitedShardIndices = manifest.shards.map((_, index) => index);
+
+    const firstRecords = await this._fetchNextRandomShard();
+    if (this._destroyed) {
+      return;
+    }
+    if (firstRecords.length === 0) {
+      console.warn(
+        `[Catalog] Failed to load initial remote shard from ${cdnBaseUrl}; falling back to local catalog (${this.entries.length} entries).`
+      );
+      return;
+    }
+
+    this._cdnDeck = firstRecords;
+    this._deckCursor = 0;
+    this._currentShardSize = firstRecords.length;
+    this._currentShardServedCount = 0;
+    this._cdnActive = true;
+    this.entries = this._cdnDeck;
+
+    console.info(`[Catalog] Loaded ${firstRecords.length} images from CDN`);
+    this.emit('catalog:ready', {
+      count: firstRecords.length,
+      totalImages: manifest.totalImages ?? firstRecords.length,
+    });
+  }
+
+  /**
+   * Return whether the remote sharded CDN catalog is currently active.
+   * @returns {boolean}
+   */
+  isCdnActive() {
+    return this._cdnActive;
+  }
+
+  /**
+   * Pick a random unvisited shard from `manifest.shards`, fetch it, and stratify it by category.
+   * @returns {Promise<Array<object>>}
+   * @private
+   */
+  async _fetchNextRandomShard() {
+    if (this._manifestShards.length === 0) {
+      return [];
+    }
+
+    if (this._unvisitedShardIndices.length === 0) {
+      this._unvisitedShardIndices = this._manifestShards.map((_, index) => index);
+    }
+
+    const pickPos = Math.floor(Math.random() * this._unvisitedShardIndices.length);
+    const [shardIndex] = this._unvisitedShardIndices.splice(pickPos, 1);
+    const shardMeta = this._manifestShards[shardIndex];
+    if (!shardMeta) {
+      return [];
+    }
+
+    const shardUrl = resolveCdnUrl(shardMeta.url || shardMeta.key, this._cdnBaseUrl);
+    if (!shardUrl) {
+      return [];
+    }
+
+    const payload = await this._fetchJsonWithTimeout(shardUrl);
+    if (this._destroyed || !payload) {
+      return [];
+    }
+
+    const rawRecords = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload.records)
+        ? payload.records
+        : [];
+
+    const normalized = [];
+    for (let i = 0; i < rawRecords.length; i += 1) {
+      const entry = this._normalizeEntry(rawRecords[i], i, this._cdnBaseUrl);
+      if (entry) {
+        normalized.push(entry);
+      }
+    }
+
+    return stratifyByCategory(normalized);
+  }
+
+  /**
+   * Silently prefetch the next unvisited shard in the background when 80% of the
+   * current shard has been served, ensuring infinite zero-stall sailing.
+   * @private
+   */
+  async _prefetchNextShard() {
+    if (
+      this._destroyed ||
+      this._prefetchingShard ||
+      !this._cdnActive ||
+      this._manifestShards.length <= 1
+    ) {
+      return;
+    }
+
+    this._prefetchingShard = true;
+    try {
+      const nextRecords = await this._fetchNextRandomShard();
+      if (this._destroyed || nextRecords.length === 0) {
+        return;
+      }
+
+      if (this._deckCursor > 0 && this._cdnDeck.length + nextRecords.length > MAX_DECK_SIZE) {
+        const trimCount = Math.min(this._deckCursor, this._cdnDeck.length - 100);
+        if (trimCount > 0) {
+          this._cdnDeck.splice(0, trimCount);
+          this._deckCursor -= trimCount;
+        }
+      }
+
+      const stratifiedNext = stratifyByCategory(nextRecords);
+      this._cdnDeck.push(...stratifiedNext);
+      this._currentShardSize = stratifiedNext.length;
+      this._currentShardServedCount = 0;
+    } finally {
+      this._prefetchingShard = false;
+    }
+  }
+
+  /**
    * @param {string} apiKey
    * @private
    */
@@ -234,7 +537,7 @@ export default class ImageCatalogService {
       return;
     }
 
-    for (let i = 0; i < data.photos.length; i++) {
+    for (let i = 0; i < data.photos.length; i += 1) {
       const photo = data.photos[i];
       if (!isAquaSplashTone(photo.avg_color)) {
         continue;
@@ -266,7 +569,7 @@ export default class ImageCatalogService {
       return;
     }
 
-    for (let i = 0; i < data.results.length; i++) {
+    for (let i = 0; i < data.results.length; i += 1) {
       const photo = data.results[i];
       if (!isAquaSplashTone(photo.color)) {
         continue;
@@ -296,7 +599,7 @@ export default class ImageCatalogService {
       return;
     }
 
-    for (let i = 0; i < data.results.length; i++) {
+    for (let i = 0; i < data.results.length; i += 1) {
       const item = data.results[i];
       const thumbUrl = item.thumbnail || item.url || null;
       const fullUrl = item.url || item.thumbnail || null;
@@ -318,11 +621,34 @@ export default class ImageCatalogService {
   }
 
   /**
-   * Deterministically retrieve a catalog entry by slot seed/index.
+   * Retrieve the next catalog entry from the active shuffled R2 shard deck,
+   * or deterministically from the local fallback catalog when CDN is inactive.
+   * Triggers background prefetch of the next shard at 80% shard consumption.
    * @param {number} index
    * @returns {object | null}
    */
   getEntry(index) {
+    if (this._cdnActive && this._cdnDeck.length > 0) {
+      if (this._deckCursor >= this._cdnDeck.length) {
+        this._cdnDeck = stratifyByCategory(this._cdnDeck);
+        this.entries = this._cdnDeck;
+        this._deckCursor = 0;
+      }
+
+      const entry = this._cdnDeck[this._deckCursor];
+      this._deckCursor += 1;
+      this._currentShardServedCount += 1;
+
+      if (
+        this._currentShardSize > 0 &&
+        this._currentShardServedCount >= Math.ceil(this._currentShardSize * SHARD_PREFETCH_THRESHOLD)
+      ) {
+        this._prefetchNextShard();
+      }
+
+      return entry;
+    }
+
     const count = this.entries.length;
     if (count === 0) {
       return null;
@@ -381,31 +707,92 @@ export default class ImageCatalogService {
   }
 
   /**
+   * Return a cached material for a URL if already present in the LRU cache.
+   * @param {string | null | undefined} url
+   * @returns {THREE.MeshStandardMaterial | null}
+   */
+  getCachedMaterial(url) {
+    if (!url) {
+      return null;
+    }
+    const cached = this._lruCache.get(url);
+    if (!cached) {
+      return null;
+    }
+    this._lruCache.delete(url);
+    this._lruCache.set(url, cached);
+    return cached.material;
+  }
+
+  /**
+   * Load any remote texture URL (such as `fullUrl` for the 3D card preview)
+   * through the throttled LRU cache and invoke `onReady(material)` once uploaded.
+   * @param {string | null | undefined} url
+   * @param {(material: THREE.MeshStandardMaterial) => void} [onReady]
+   * @returns {THREE.MeshStandardMaterial | null}
+   */
+  loadUrlMaterial(url, onReady) {
+    if (!url || typeof Image === 'undefined') {
+      return null;
+    }
+
+    const cached = this.getCachedMaterial(url);
+    if (cached) {
+      return cached;
+    }
+
+    if (typeof onReady === 'function') {
+      if (!this._pendingListeners.has(url)) {
+        this._pendingListeners.set(url, new Set());
+        this._loadQueue.push({ url });
+      }
+      this._pendingListeners.get(url).add(onReady);
+      this._pumpLoadQueue();
+    }
+
+    return null;
+  }
+
+  /**
    * Resolve a high-resolution image source URL or procedural data URL for the 2D modal.
    * @param {object | null} entry
    * @param {(paletteIndex: number) => string} renderHighResFn
    * @returns {string}
    */
   getModalImageSrc(entry, renderHighResFn) {
-    if (entry?.fullUrl) {
-      return entry.fullUrl;
+    return this.getModalImageSources(entry, renderHighResFn).fullSrc;
+  }
+
+  /**
+   * Resolve both immediate `thumbSrc` (400px WebP) and `fullSrc` (1200px WebP or procedural fallback)
+   * so the 2D modal displays the cached thumbnail immediately and swaps in the full image once loaded.
+   * @param {object | null} entry
+   * @param {(paletteIndex: number) => string} renderHighResFn
+   * @returns {{ thumbSrc: string, fullSrc: string }}
+   */
+  getModalImageSources(entry, renderHighResFn) {
+    if (entry?.fullUrl || entry?.thumbUrl) {
+      const fullSrc = entry.fullUrl || entry.thumbUrl || '';
+      const thumbSrc = entry.thumbUrl || fullSrc;
+      return { thumbSrc, fullSrc };
     }
 
     const paletteIndex = entry?.paletteIndex ?? 0;
     const cacheKey = `local-${paletteIndex}`;
     if (this._modalSrcCache.has(cacheKey)) {
-      return this._modalSrcCache.get(cacheKey);
+      const cached = this._modalSrcCache.get(cacheKey);
+      return { thumbSrc: cached, fullSrc: cached };
     }
 
     const rendered = typeof renderHighResFn === 'function' ? renderHighResFn(paletteIndex) : '';
     if (rendered) {
       this._modalSrcCache.set(cacheKey, rendered);
     }
-    return rendered;
+    return { thumbSrc: rendered, fullSrc: rendered };
   }
 
   /**
-   * Start up to `MAX_CONCURRENT_LOADS` remote image fetches.
+   * Start up to `MAX_CONCURRENT_LOADS` remote texture fetches via `THREE.TextureLoader`.
    * @private
    */
   _pumpLoadQueue() {
@@ -417,32 +804,32 @@ export default class ImageCatalogService {
       const { url } = this._loadQueue.shift();
       this._inFlightCount += 1;
 
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.decoding = 'async';
-
-      img.onload = () => {
-        this._inFlightCount = Math.max(0, this._inFlightCount - 1);
-        if (!this._destroyed) {
-          this._readyQueue.push({ url, image: img });
+      this._textureLoader.load(
+        url,
+        (texture) => {
+          this._inFlightCount = Math.max(0, this._inFlightCount - 1);
+          if (this._destroyed) {
+            texture?.dispose?.();
+            return;
+          }
+          this._readyQueue.push({ url, texture });
           this._pumpLoadQueue();
+        },
+        undefined,
+        () => {
+          this._inFlightCount = Math.max(0, this._inFlightCount - 1);
+          this._pendingListeners.delete(url);
+          if (!this._destroyed) {
+            this._pumpLoadQueue();
+          }
         }
-      };
-
-      img.onerror = () => {
-        this._inFlightCount = Math.max(0, this._inFlightCount - 1);
-        this._pendingListeners.delete(url);
-        if (!this._destroyed) {
-          this._pumpLoadQueue();
-        }
-      };
-
-      img.src = url;
+      );
     }
   }
 
   /**
-   * Evict oldest LRU entry if cache is at capacity.
+   * Evict oldest LRU entry if cache is at capacity (max 100 textures),
+   * immediately calling `texture.dispose()` to prevent GPU VRAM leaks.
    * @private
    */
   _evictIfNeeded() {
@@ -456,17 +843,20 @@ export default class ImageCatalogService {
   }
 
   /**
-   * Upload at most one completed remote texture per frame so rendering stays smooth.
+   * Upload at most one completed remote texture per frame so rendering stays at 60 FPS.
    */
   update() {
     if (this._destroyed || this._readyQueue.length === 0) {
       return;
     }
 
-    const { url, image } = this._readyQueue.shift();
+    const { url, texture } = this._readyQueue.shift();
+    if (!texture) {
+      return;
+    }
+
     this._evictIfNeeded();
 
-    const texture = new THREE.Texture(image);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.generateMipmaps = true;
     texture.minFilter = THREE.LinearMipmapLinearFilter;
@@ -475,11 +865,16 @@ export default class ImageCatalogService {
     texture.anisotropy = Math.min(4, maxAniso);
     texture.needsUpdate = true;
 
+    const img = texture.image;
+    const aspect =
+      img && img.width > 0 && img.height > 0 ? img.width / img.height : 4 / 3;
+
     const material = new THREE.MeshStandardMaterial({
       map: texture,
       roughness: 0.48,
       metalness: 0.02,
     });
+    material.userData.aspect = aspect;
 
     this._lruCache.set(url, { texture, material });
 
@@ -503,15 +898,23 @@ export default class ImageCatalogService {
     }
     this._abortControllers.clear();
 
+    for (const item of this._readyQueue) {
+      item.texture?.dispose?.();
+    }
+
     this._loadQueue.length = 0;
     this._readyQueue.length = 0;
     this._pendingListeners.clear();
     this._modalSrcCache.clear();
+    this._cdnDeck.length = 0;
+    this._manifestShards.length = 0;
+    this._unvisitedShardIndices.length = 0;
 
     for (const entry of this._lruCache.values()) {
       entry.texture?.dispose?.();
       entry.material?.dispose?.();
     }
     this._lruCache.clear();
+    this.removeAllListeners();
   }
 }

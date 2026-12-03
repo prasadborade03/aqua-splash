@@ -1,15 +1,29 @@
 import * as THREE from 'three';
 import { SEABED_GLSL, sampleSeabedHeight } from './ocean/SeabedModel.js';
+import { toThreeColor } from '../utils/color.js';
+
+/**
+ * User-tunable underwater fish school colors, counts, speed, and boat shadow.
+ */
+export const UNDERWATER_LIFE_TUNING = {
+  fishShallowColor: '#104558',  // Primary fish silhouette tint
+  fishDeepTint: '#1B6E8C',      // Deeper water tint blended into lower fish
+  fishMaxOpacity: 0.92,         // Fish silhouette visibility (0.0 - 1.0)
+  fishCounts: {
+    high: 27,                   // Total fish active on High quality (max 27)
+    medium: 18,                 // Total fish active on Medium quality
+    low: 12,                    // Total fish active on Low quality
+  },
+  boatShadowColor: '#000000ff',   // Boat shadow cast onto seabed
+  boatShadowMaxOpacity: 0.38,   // Shadow opacity in shallow water
+  boatShadowMinOpacity: 0.58,   // Shadow opacity in deep trenches
+};
 
 const MAX_FISH = 27;
 const SCHOOL_COUNT = 3;
 const FISH_PER_SCHOOL = 9;
 
-const QUALITY_FISH_COUNTS = {
-  high: 27,
-  medium: 18,
-  low: 12,
-};
+const QUALITY_FISH_COUNTS = UNDERWATER_LIFE_TUNING.fishCounts;
 
 const ISLAND_X = 8.5;
 const ISLAND_Z = -10.5;
@@ -267,8 +281,8 @@ export default class UnderwaterLife {
 
     this.shadowMaterial = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color('#0B3B4E') },
-        uOpacity: { value: 0.55 },
+        uColor: { value: toThreeColor(UNDERWATER_LIFE_TUNING.boatShadowColor) },
+        uOpacity: { value: UNDERWATER_LIFE_TUNING.boatShadowMaxOpacity },
         uShadowOffsetY: { value: 0.05 },
         uFogColor: { value: new THREE.Color(fogColor) },
         uFogNear: { value: fogNear },
@@ -307,8 +321,8 @@ export default class UnderwaterLife {
     this.fishMaterial = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
-        uColor: { value: new THREE.Color('#104558') },
-        uDeepTint: { value: new THREE.Color('#1B6E8C') },
+        uColor: { value: toThreeColor(UNDERWATER_LIFE_TUNING.fishShallowColor) },
+        uDeepTint: { value: toThreeColor(UNDERWATER_LIFE_TUNING.fishDeepTint) },
         uFogColor: { value: new THREE.Color(fogColor) },
         uFogNear: { value: fogNear },
         uFogFar: { value: fogFar },
@@ -447,8 +461,8 @@ export default class UnderwaterLife {
       this.shadowMesh.rotation.y = boatYaw;
       this.shadowMesh.scale.set(spreadScale, 1, spreadScale);
       this.shadowMaterial.uniforms.uOpacity.value = THREE.MathUtils.lerp(
-        0.58,
-        0.18,
+        UNDERWATER_LIFE_TUNING.boatShadowMaxOpacity,
+        UNDERWATER_LIFE_TUNING.boatShadowMinOpacity,
         depthT
       );
 
@@ -550,7 +564,11 @@ export default class UnderwaterLife {
 
       // Fade fish softly if water column gets too shallow
       const clearance = maxY - seabedY;
-      this._fishAlphas[i] = THREE.MathUtils.clamp((clearance - 0.15) / 0.45, 0.0, 0.92);
+      this._fishAlphas[i] = THREE.MathUtils.clamp(
+        (clearance - 0.15) / 0.45,
+        0.0,
+        UNDERWATER_LIFE_TUNING.fishMaxOpacity
+      );
       this._fishDepths[i] = -fy;
     }
 

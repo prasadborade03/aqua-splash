@@ -26,6 +26,7 @@ pnpm-debug.log*
 lerna-debug.log*
 .vite/
 .cache/
+dataset-dist/
 .eslintcache
 .parcel-cache/
 coverage/

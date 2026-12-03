@@ -1,5 +1,23 @@
 import * as THREE from 'three';
 import { SEABED_GLSL } from './SeabedModel.js';
+import { toThreeColor } from '../../utils/color.js';
+
+/**
+ * User-tunable ocean palette, transparency, and depth gradient controls.
+ */
+export const OCEAN_TUNING = {
+  shallowCrestColor: '#A6ECE5',
+  baseColor: '#85CED1',       // PANTONE 14-4812 Aqua Splash
+  midColor: '#5CC6D0',
+  deepColor: '#3B9CB3',       // Lighter sunlit deep aqua (was #1B6E8C)
+  abyssColor: '#2E839B',      // Lighter trench aqua (was #13526E)
+  shallowAlpha: 0.52,         // Lower alpha lets underwater plants & fish show clearly
+  midAlpha: 0.38,
+  deepAlpha: 0.56,
+  maxGradientDepth: 10.5,     // Wider depth span for smooth light-to-dark transitions
+  causticStrength: 0.26,
+  sparkleStrength: 0.72,
+};
 
 const VERTEX_SHADER = /* glsl */ `
   uniform float uTime;
@@ -65,6 +83,12 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uFogNear;
   uniform float uFogFar;
   uniform vec3 uIslandShore;
+  uniform float uShallowAlpha;
+  uniform float uMidAlpha;
+  uniform float uDeepAlpha;
+  uniform float uMaxGradientDepth;
+  uniform float uCausticStrength;
+  uniform float uSparkleStrength;
   uniform sampler2D uWakeMap;
   uniform vec2 uWakeOrigin;
   uniform float uWakeSize;
@@ -161,26 +185,20 @@ const FRAGMENT_SHADER = /* glsl */ `
     float verticalDepth = max(vWorldPos.y - seabedY, 0.0);
     float opticalDepth = verticalDepth / max(viewDir.y, 0.38);
 
-    // Depth-based Pantone 14-4812 Aqua Splash palette & translucency curve:
-    // - Shallow (0-2.5m): luminous #9BE6DF / #85CED1, alpha ~0.36-0.58
-    // - Mid (2.5-6m): vibrant turquoise-aqua #4AB4C4
-    // - Deep (>6m): rich deep teal-blue #1B6E8C / #13526E, alpha ~0.88-0.95
-    float shallowBlend = smoothstep(0.6, 2.2, opticalDepth);
-    vec3 shallowWater = mix(uShallowCrestColor, uBaseColor, shallowBlend);
+    // Smooth continuous Pantone 14-4812 Aqua Splash depth gradient (zero contour step lines)
+    // & higher clarity so underwater flora and fish remain clearly visible:
+    float depthNorm = clamp((opticalDepth - 0.35) / max(uMaxGradientDepth, 1.0), 0.0, 1.0);
+    float smoothDepth = depthNorm * depthNorm * (3.0 - 2.0 * depthNorm);
 
-    float midBlend = smoothstep(2.0, 3.8, opticalDepth);
-    vec3 waterColor = mix(shallowWater, uMidColor, midBlend);
+    vec3 waterColor = mix(uShallowCrestColor, uBaseColor, smoothstep(0.0, 0.28, smoothDepth));
+    waterColor = mix(waterColor, uMidColor, smoothstep(0.18, 0.62, smoothDepth));
+    waterColor = mix(waterColor, uDeepColor, smoothstep(0.42, 0.88, smoothDepth));
+    waterColor = mix(waterColor, uAbyssColor, smoothstep(0.68, 1.0, smoothDepth));
 
-    float deepBlend = smoothstep(5.0, 7.6, opticalDepth);
-    float abyssBlend = smoothstep(7.4, 11.2, opticalDepth);
-    vec3 trenchColor = mix(uDeepColor, uAbyssColor, abyssBlend);
-    waterColor = mix(waterColor, trenchColor, deepBlend);
+    float deepBlend = smoothstep(0.45, 0.95, smoothDepth);
 
-    float alphaShallow = mix(0.36, 0.58, smoothstep(0.4, 2.5, opticalDepth));
-    float alphaMid = mix(0.58, 0.87, smoothstep(2.5, 6.0, opticalDepth));
-    float alphaDeep = mix(0.88, 0.95, smoothstep(6.0, 10.5, opticalDepth));
-    float waterAlpha = mix(alphaShallow, alphaMid, smoothstep(2.1, 3.0, opticalDepth));
-    waterAlpha = mix(waterAlpha, alphaDeep, smoothstep(5.4, 6.6, opticalDepth));
+    float waterAlpha = mix(uShallowAlpha, uMidAlpha, smoothstep(0.0, 0.55, smoothDepth));
+    waterAlpha = mix(waterAlpha, uDeepAlpha, smoothstep(0.40, 1.0, smoothDepth));
 
     // Gentle wave crest highlight + wrap diffuse lighting to preserve miniature-world luminosity.
     float hNorm = clamp(vWaveHeight / max(uMaxAmplitude, 0.0001), -1.0, 1.0);
@@ -242,7 +260,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     float causticDistFade = 1.0 - smoothstep(18.0, 56.0, vViewDist);
     float causticMask = causticDepthFade * causticDistFade * mix(0.68, 1.15, diffuse);
     vec3 causticTint = mix(uShallowCrestColor, uRibbonColor, 0.55);
-    waterColor = mix(waterColor, causticTint, clamp(causticWeb * causticMask * 0.30, 0.0, 0.36));
+    waterColor = mix(waterColor, causticTint, clamp(causticWeb * causticMask * uCausticStrength, 0.0, 0.36));
     waterColor += uSunColor * causticNodes * causticMask * 0.09;
 
     // Crisp aerated turquoise wake tint before Fresnel/specular glints.
@@ -292,16 +310,16 @@ const FRAGMENT_SHADER = /* glsl */ `
     float surfSignal = surfZone * pow(inwardSurf, 1.35) * 0.95 + (cellErosion - 0.46) * 0.52 * surfZone;
     float islandSurfFoam = smoothstep(0.50, 0.58, surfSignal) * surfZone;
 
-    float reefAreaMask = smoothstep(3.8, 5.8, dIsland);
-    float shallowEnvelope = smoothstep(1.42, 1.06, verticalDepth);
-    float reefEdgeBand = 1.0 - smoothstep(0.02, 0.22, abs(verticalDepth - 1.18 + (patches - 0.5) * 0.12));
-    float reefPulse = sin(verticalDepth * 15.5 + uTime * 1.45 + patches * 3.0) * 0.5 + 0.5;
-    float reefSignal = (reefEdgeBand * 0.78 + shallowEnvelope * reefPulse * 0.56) * reefAreaMask
-                     + (cellErosion - 0.45) * 0.48 * shallowEnvelope * reefAreaMask;
-    float reefFoam = smoothstep(0.52, 0.60, reefSignal) * smoothstep(1.50, 1.28, verticalDepth) * reefAreaMask;
+    // Keep reef foam subtle & strictly near ultra-shallow shelves (no contour lines across mid-depth).
+    float reefAreaMask = smoothstep(4.2, 6.2, dIsland);
+    float shallowEnvelope = smoothstep(0.85, 0.35, verticalDepth);
+    float reefPulse = sin(verticalDepth * 7.5 + uTime * 1.25 + patches * 3.0) * 0.5 + 0.5;
+    float reefSignal = shallowEnvelope * reefPulse * 0.65 * reefAreaMask
+                     + (cellErosion - 0.52) * 0.45 * shallowEnvelope * reefAreaMask;
+    float reefFoam = smoothstep(0.56, 0.66, reefSignal) * shallowEnvelope * reefAreaMask;
 
     float islandFoam = max(innerFoam, islandSurfFoam * 0.92);
-    float shoreFoam = clamp(max(islandFoam, reefFoam * 0.90), 0.0, 1.0);
+    float shoreFoam = clamp(max(islandFoam, reefFoam * 0.55), 0.0, 1.0);
 
     // Composite crisp graphic white foam with high opacity over translucent water.
     float totalFoam = clamp(max(wakeFoam, shoreFoam), 0.0, 1.0);
@@ -322,7 +340,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     float sparkleFoamMask = 1.0 - clamp(totalFoam * 1.2 + wakeSample.b * 0.8, 0.0, 1.0);
     float sunGlitter = clamp(sparkleA + sparkleB * 0.75, 0.0, 1.0)
                      * crestBias * sunFace * sparkleDistFade * sparkleFoamMask;
-    waterColor += uSunColor * sunGlitter * 0.72;
+    waterColor += uSunColor * sunGlitter * uSparkleStrength;
 
     // Seamless horizon fog blend matching Experience scene fog.
     float fogFactor = smoothstep(uFogNear, uFogFar, vViewDist);
@@ -371,11 +389,11 @@ export function createOceanMaterial({
       uWaveDirs: { value: dirs },
       uWaveParams: { value: params },
       uMaxAmplitude: { value: waveModel.maxAmplitude },
-      uShallowCrestColor: { value: new THREE.Color('#9BE6DF') },
-      uBaseColor: { value: new THREE.Color('#85CED1') },
-      uMidColor: { value: new THREE.Color('#4AB4C4') },
-      uDeepColor: { value: new THREE.Color('#1B6E8C') },
-      uAbyssColor: { value: new THREE.Color('#13526E') },
+      uShallowCrestColor: { value: toThreeColor(OCEAN_TUNING.shallowCrestColor) },
+      uBaseColor: { value: toThreeColor(OCEAN_TUNING.baseColor) },
+      uMidColor: { value: toThreeColor(OCEAN_TUNING.midColor) },
+      uDeepColor: { value: toThreeColor(OCEAN_TUNING.deepColor) },
+      uAbyssColor: { value: toThreeColor(OCEAN_TUNING.abyssColor) },
       uCrestColor: { value: new THREE.Color('#9EE0E2') },
       uRibbonColor: { value: new THREE.Color('#B4F0EC') },
       uRimColor: { value: new THREE.Color('#D4F3F5') },
@@ -387,6 +405,12 @@ export function createOceanMaterial({
       uFogNear: { value: fogNear },
       uFogFar: { value: fogFar },
       uIslandShore: { value: islandShore.clone() },
+      uShallowAlpha: { value: OCEAN_TUNING.shallowAlpha },
+      uMidAlpha: { value: OCEAN_TUNING.midAlpha },
+      uDeepAlpha: { value: OCEAN_TUNING.deepAlpha },
+      uMaxGradientDepth: { value: OCEAN_TUNING.maxGradientDepth },
+      uCausticStrength: { value: OCEAN_TUNING.causticStrength },
+      uSparkleStrength: { value: OCEAN_TUNING.sparkleStrength },
       uWakeMap: { value: FALLBACK_TEXTURE },
       uWakeOrigin: { value: new THREE.Vector2(-32, -32) },
       uWakeSize: { value: 64.0 },

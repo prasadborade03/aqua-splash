@@ -1,11 +1,29 @@
 import * as THREE from 'three';
 
-const MAX_PARTICLES = 180;
+/**
+ * User-tunable card water-reaction ripple & anime sparkle settings.
+ */
+export const CARD_WAKE_TUNING = {
+  maxParticles: 280,
+  ambientEmitBase: 1.2,       // Baseline wave ripples around floating cards
+  ambientEmitMotion: 5.4,     // Stronger ripples & foam when reacting to boat or waves
+  sparkleSizeMin: 0.14,
+  sparkleSizeMax: 0.22,
+  rippleLengthMin: 0.5,
+  rippleLengthMax: 1.0,
+  rippleThickness: 0.75,
+  rippleExpansion: 2.52,      // Ripples arc & expand outward as water reacts
+  rippleOpacity: 0.94,        // Crisp bright white water-reaction arcs
+  dropletOpacity: 0.96,       // Crisp white foam droplets
+  dropletSizeScale: 1.32,     // Larger whitewater blobs when reacting
+};
+
+const MAX_PARTICLES = CARD_WAKE_TUNING.maxParticles;
 const GRAVITY = -9.8;
 const MAX_EMIT_DISTANCE_SQ = 36 * 36;
 
 const KIND_DROPLET = 0;
-const KIND_RIBBON = 1;
+const KIND_RIPPLE_ARC = 1; // Curved crescent water-reaction ripple arc
 const KIND_SPARKLE = 2;
 
 const CARD_WAKE_VERTEX_SHADER = /* glsl */ `
@@ -69,14 +87,15 @@ const CARD_WAKE_FRAGMENT_SHADER = /* glsl */ `
       float d2 = length(pr + vec2(lobeShift, -0.05)) - rSub;
       d = smin(d1, d2, 0.15);
     } else if (vKind < 1.5) {
-      // Kind 1: Subtle water-aligned segmented ripple ribbon along card edges
+      // Kind 1: Organic curved crescent water-reaction ripple arc wrapping outward around object
       float variant = fract(vSeed * 5.71);
-      float bendSign = vSeed < 0.5 ? -1.0 : 1.0;
-      float bend = bendSign * (0.10 + 0.12 * variant);
-      float py = p.y - bend * (p.x * p.x - 0.36);
-      float halfThick = mix(0.15, 0.34, smoothstep(-0.88, 0.35, p.x))
-                      * (1.0 - 0.44 * smoothstep(0.35, 0.92, p.x));
-      vec2 q = vec2(p.x - clamp(p.x, -0.56, 0.56), py);
+      float arcCurve = 0.34 + 0.14 * variant;
+      float xClamped = clamp(p.x, -0.78, 0.78);
+      // Smoothly bow outward (+y in local ripple space = outward normal)
+      float arcY = arcCurve * (0.38 - xClamped * xClamped);
+      float endTaper = smoothstep(0.92, 0.12, abs(p.x));
+      float halfThick = mix(0.06, 0.20, endTaper);
+      vec2 q = vec2(p.x - xClamped, p.y - arcY);
       d = length(q) - halfThick;
     } else {
       // Kind 2: Crisp 4-point anime diamond surface sparkle
@@ -285,8 +304,8 @@ export default class CardWakeParticles {
     const originZ = contactZ ?? card.worldZ;
     const hasContact = contactX !== null && contactZ !== null;
 
-    // 2-3 small foam droplets fanning outward
-    const dropletCount = strength > 0.85 ? 3 : 2;
+    // 3-4 white foam droplets fanning outward
+    const dropletCount = strength > 0.75 ? 4 : 3;
     for (let i = 0; i < dropletCount; i++) {
       const angle = this._rand() * Math.PI * 2;
       const offsetR = hasContact ? 0.12 + this._rand() * 0.25 : 0.72 + this._rand() * 0.38;
@@ -304,7 +323,7 @@ export default class CardWakeParticles {
       if (ballistic) {
         const outVel = (0.65 + this._rand() * 0.65) * strength;
         const upVel = (0.95 + this._rand() * 0.6) * strength;
-        const size = 0.075 + this._rand() * 0.045;
+        const size = (0.085 + this._rand() * 0.05) * CARD_WAKE_TUNING.dropletSizeScale;
         this._spawnParticle(
           KIND_DROPLET,
           false,
@@ -316,101 +335,108 @@ export default class CardWakeParticles {
           outDirZ * outVel,
           0,
           0,
-          0.26 + this._rand() * 0.14,
+          0.28 + this._rand() * 0.14,
           size,
-          size * 1.12,
+          size * 1.15,
           size,
-          size * 1.12,
-          0.95,
+          size * 1.15,
+          CARD_WAKE_TUNING.dropletOpacity,
           0.6,
           this._rand() * Math.PI * 2
         );
       } else {
         const yawAngle = this._rand() * Math.PI * 2;
-        const size = 0.11 + this._rand() * 0.07;
-        const drift = (0.32 + this._rand() * 0.35) * strength;
+        const size = (0.12 + this._rand() * 0.075) * CARD_WAKE_TUNING.dropletSizeScale;
+        const drift = (0.36 + this._rand() * 0.38) * strength;
         this._spawnParticle(
           KIND_DROPLET,
           true,
           spawnX,
-          waveY + 0.042,
+          waveY + 0.044,
           spawnZ,
           outDirX * drift,
           0,
           outDirZ * drift,
           Math.cos(yawAngle),
           Math.sin(yawAngle),
-          0.42 + this._rand() * 0.24,
-          size * 0.85,
-          size * 1.1,
-          size * 0.85,
-          size * 1.1,
-          0.88,
-          2.9,
+          0.46 + this._rand() * 0.24,
+          size * 0.88,
+          size * 1.16,
+          size * 0.88,
+          size * 1.16,
+          CARD_WAKE_TUNING.dropletOpacity,
+          2.7,
           0
         );
       }
     }
 
-    // 1 subtle water-aligned ripple ribbon along the impact/card edge
-    {
+    // 2-3 outward-curving crescent water-reaction ripple arcs wrapping around the card/contact
+    const rippleCount = strength > 0.7 ? 3 : 2;
+    for (let i = 0; i < rippleCount; i++) {
       const angle = hasContact
-        ? Math.atan2(originZ - card.worldZ, originX - card.worldX) + (this._rand() - 0.5) * 0.7
+        ? Math.atan2(originZ - card.worldZ, originX - card.worldX) + (this._rand() - 0.5) * 1.1
         : this._rand() * Math.PI * 2;
       const nx = Math.cos(angle);
       const nz = Math.sin(angle);
-      const spawnX = card.worldX + nx * (0.95 + this._rand() * 0.2);
-      const spawnZ = card.worldZ + nz * (0.85 + this._rand() * 0.2);
+      const edgeX = card.halfWidth * 0.92;
+      const edgeZ = card.halfDepth * 0.92;
+      const spawnX = card.worldX + nx * (edgeX + 0.14 + this._rand() * 0.20);
+      const spawnZ = card.worldZ + nz * (edgeZ + 0.14 + this._rand() * 0.20);
       const waveY = ocean ? ocean.sampleHeight(spawnX, spawnZ, elapsed) : card._heaveY;
-      const tx = -nz;
-      const tz = nx;
-      const ribbonLen = 0.44 + this._rand() * 0.22;
-      const ribbonThick = 0.09 + this._rand() * 0.035;
+      const ribbonLen =
+        CARD_WAKE_TUNING.rippleLengthMin +
+        this._rand() * (CARD_WAKE_TUNING.rippleLengthMax - CARD_WAKE_TUNING.rippleLengthMin);
+      const ribbonThick = CARD_WAKE_TUNING.rippleThickness + this._rand() * 0.05;
 
       this._spawnParticle(
-        KIND_RIBBON,
+        KIND_RIPPLE_ARC,
         true,
         spawnX,
-        waveY + 0.042,
+        waveY + 0.045,
         spawnZ,
-        nx * (0.35 + this._rand() * 0.22) * strength,
+        nx * (0.48 + this._rand() * 0.28) * strength,
         0,
-        nz * (0.35 + this._rand() * 0.22) * strength,
-        tx,
-        tz,
-        0.48 + this._rand() * 0.22,
-        ribbonLen * 0.85,
-        ribbonLen * 1.2,
+        nz * (0.48 + this._rand() * 0.28) * strength,
+        nx,
+        nz,
+        0.58 + this._rand() * 0.24,
+        ribbonLen * 0.88,
+        ribbonLen * CARD_WAKE_TUNING.rippleExpansion,
         ribbonThick,
-        ribbonThick * 0.82,
-        0.78,
-        2.8,
+        ribbonThick * 0.95,
+        CARD_WAKE_TUNING.rippleOpacity,
+        2.3,
         0
       );
     }
 
-    // 1-2 crisp 4-point anime diamond sparkles
-    const sparkleCount = strength > 0.75 ? 2 : 1;
+    // 2 crisp 4-point anime diamond sparkles popping off the water reaction
+    const sparkleCount = strength > 0.65 ? 2 : 1;
     for (let i = 0; i < sparkleCount; i++) {
       const angle = this._rand() * Math.PI * 2;
-      const r = hasContact ? 0.16 + this._rand() * 0.35 : 0.75 + this._rand() * 0.42;
+      const r = hasContact
+        ? 0.18 + this._rand() * 0.42
+        : Math.max(card.halfWidth, card.halfDepth) * (0.72 + this._rand() * 0.42);
       const spawnX = originX + Math.cos(angle) * r;
       const spawnZ = originZ + Math.sin(angle) * r;
       const waveY = ocean ? ocean.sampleHeight(spawnX, spawnZ, elapsed) : card._heaveY;
-      const size = 0.13 + this._rand() * 0.07;
+      const size =
+        CARD_WAKE_TUNING.sparkleSizeMin +
+        this._rand() * (CARD_WAKE_TUNING.sparkleSizeMax - CARD_WAKE_TUNING.sparkleSizeMin);
 
       this._spawnParticle(
         KIND_SPARKLE,
         true,
         spawnX,
-        waveY + 0.10,
+        waveY + 0.105,
         spawnZ,
-        Math.cos(angle) * 0.14,
+        Math.cos(angle) * 0.18,
         0,
-        Math.sin(angle) * 0.14,
+        Math.sin(angle) * 0.18,
         0,
         0,
-        0.24 + this._rand() * 0.14,
+        0.26 + this._rand() * 0.14,
         size,
         size,
         size,
@@ -438,13 +464,13 @@ export default class CardWakeParticles {
       Math.abs(card._bobY) * 2.5 +
       card._heaveSpeed * 1.6;
 
-    // Minimal baseline rate for calm wave-riding + gentle boost on drift/bobbing
+    // Minimal baseline rate for calm wave-riding + lively boost on drift/bobbing
     const emitRate = Math.min(
-      0.68 +
-        Math.min(driftSpeed * 0.65, 3.4) +
-        Math.min(spinSpeed * 0.4, 1.0) +
-        Math.min(bobActivity * 1.15, 2.0),
-      5.2
+      CARD_WAKE_TUNING.ambientEmitBase +
+      Math.min(driftSpeed * 0.72, CARD_WAKE_TUNING.ambientEmitMotion) +
+      Math.min(spinSpeed * 0.45, 1.1) +
+      Math.min(bobActivity * 1.3, 2.2),
+      5.8
     );
 
     card._wakeAccum += dt * emitRate;
@@ -463,127 +489,114 @@ export default class CardWakeParticles {
       card._wakeAccum -= 1;
       emitted++;
 
-      // Pick one of the 4 card edges for perimeter placement
-      const edge = (this._rand() * 4) | 0;
+      // Pick perimeter point proportional to card width/depth so wide cards emit evenly
+      const perimChoice = this._rand() * (hw + hd);
       const along = (this._rand() - 0.5) * 1.68;
+      const sideSign = this._rand() < 0.5 ? -1 : 1;
       let lx = 0;
       let lz = 0;
       let lnx = 0;
       let lnz = 0;
-      let ltx = 1;
-      let ltz = 0;
 
-      if (edge === 0) {
+      if (perimChoice < hw) {
         lx = along * hw;
-        lz = -hd - 0.04;
-        lnx = 0;
-        lnz = -1;
-        ltx = 1;
-        ltz = 0;
-      } else if (edge === 1) {
-        lx = along * hw;
-        lz = hd + 0.04;
-        lnx = 0;
-        lnz = 1;
-        ltx = 1;
-        ltz = 0;
-      } else if (edge === 2) {
-        lx = -hw - 0.04;
-        lz = along * hd;
-        lnx = -1;
-        lnz = 0;
-        ltx = 0;
-        ltz = 1;
+        lz = sideSign * (hd + 0.05);
+        lnx = along * 0.35;
+        lnz = sideSign;
       } else {
-        lx = hw + 0.04;
+        lx = sideSign * (hw + 0.05);
         lz = along * hd;
-        lnx = 1;
-        lnz = 0;
-        ltx = 0;
-        ltz = 1;
+        lnx = sideSign;
+        lnz = along * 0.35;
       }
+
+      const nLen = Math.hypot(lnx, lnz) || 1;
+      lnx /= nLen;
+      lnz /= nLen;
 
       const spawnX = card.worldX + lx * cosY + lz * sinY;
       const spawnZ = card.worldZ - lx * sinY + lz * cosY;
       const outX = lnx * cosY + lnz * sinY;
       const outZ = -lnx * sinY + lnz * cosY;
-      const tanX = ltx * cosY + ltz * sinY;
-      const tanZ = -ltx * sinY + ltz * cosY;
       const waveY = ocean ? ocean.sampleHeight(spawnX, spawnZ, elapsed) : card._heaveY;
 
       const choice = this._rand();
-      if (choice < 0.42) {
+      if (choice < 0.34) {
         // Small rounded graphic foam droplet along card waterline
         const yawAngle = this._rand() * Math.PI * 2;
-        const size = 0.095 + this._rand() * 0.065;
-        const outDrift = 0.14 + this._rand() * 0.20 + Math.min(driftSpeed * 0.06, 0.25);
+        const size = (0.105 + this._rand() * 0.07) * CARD_WAKE_TUNING.dropletSizeScale;
+        const outDrift = 0.18 + this._rand() * 0.24 + Math.min(driftSpeed * 0.07, 0.28);
 
         this._spawnParticle(
           KIND_DROPLET,
           true,
           spawnX,
-          waveY + 0.042,
+          waveY + 0.044,
           spawnZ,
           outX * outDrift + card.vx * 0.12,
           0,
           outZ * outDrift + card.vz * 0.12,
           Math.cos(yawAngle),
           Math.sin(yawAngle),
-          0.38 + this._rand() * 0.24,
-          size * 0.85,
-          size * 1.08,
-          size * 0.85,
-          size * 1.08,
-          0.84,
-          3.0,
-          0
-        );
-      } else if (choice < 0.72) {
-        // Subtle water-aligned ripple ribbon hugging card edge
-        const ribbonLen = 0.36 + this._rand() * 0.22;
-        const ribbonThick = 0.068 + this._rand() * 0.035;
-        const outDrift = 0.18 + this._rand() * 0.18;
-
-        this._spawnParticle(
-          KIND_RIBBON,
-          true,
-          spawnX + outX * 0.06,
-          waveY + 0.04,
-          spawnZ + outZ * 0.06,
-          outX * outDrift,
-          0,
-          outZ * outDrift,
-          tanX,
-          tanZ,
-          0.46 + this._rand() * 0.24,
-          ribbonLen * 0.85,
-          ribbonLen * 1.15,
-          ribbonThick,
-          ribbonThick * 0.82,
-          0.68,
+          0.42 + this._rand() * 0.24,
+          size * 0.88,
+          size * 1.15,
+          size * 0.88,
+          size * 1.15,
+          CARD_WAKE_TUNING.dropletOpacity,
           2.8,
           0
         );
+      } else if (choice < 0.74) {
+        // Outward-curving crescent water ripple expanding around the card
+        const ribbonLen =
+          CARD_WAKE_TUNING.rippleLengthMin +
+          this._rand() * (CARD_WAKE_TUNING.rippleLengthMax - CARD_WAKE_TUNING.rippleLengthMin);
+        const ribbonThick = CARD_WAKE_TUNING.rippleThickness + this._rand() * 0.045;
+        const outDrift = 0.26 + this._rand() * 0.22 + Math.min(driftSpeed * 0.06, 0.25);
+
+        this._spawnParticle(
+          KIND_RIPPLE_ARC,
+          true,
+          spawnX + outX * 0.07,
+          waveY + 0.044,
+          spawnZ + outZ * 0.07,
+          outX * outDrift,
+          0,
+          outZ * outDrift,
+          outX,
+          outZ,
+          0.54 + this._rand() * 0.24,
+          ribbonLen * 0.85,
+          ribbonLen * CARD_WAKE_TUNING.rippleExpansion,
+          ribbonThick,
+          ribbonThick * 0.94,
+          CARD_WAKE_TUNING.rippleOpacity,
+          2.4,
+          0
+        );
       } else {
-        // Crisp 4-point anime diamond sparkle near sunlit card rim
-        const size = 0.11 + this._rand() * 0.06;
+        // Crisp 4-point anime diamond sparkle popping near sunlit card rim
+        const size =
+          CARD_WAKE_TUNING.sparkleSizeMin +
+          this._rand() * (CARD_WAKE_TUNING.sparkleSizeMax - CARD_WAKE_TUNING.sparkleSizeMin);
         this._spawnParticle(
           KIND_SPARKLE,
           true,
-          spawnX + outX * 0.04,
-          waveY + 0.095,
-          spawnZ + outZ * 0.04,
-          outX * 0.08,
+          spawnX + outX * 0.05,
+          waveY + 0.10,
+          spawnZ + outZ * 0.05,
+          outX * 0.10,
           0,
-          outZ * 0.08,
+          outZ * 0.10,
           0,
           0,
-          0.22 + this._rand() * 0.14,
+          0.24 + this._rand() * 0.14,
           size,
           size,
           size,
           size,
-          0.94,
+          0.95,
           1.8,
           (this._rand() - 0.5) * 0.4
         );
@@ -699,16 +712,17 @@ export default class CardWakeParticles {
         const lifeFactor = popIn * shrinkScale;
         scaleW =
           baseW *
-          (this._kinds[i] === KIND_RIBBON ? Math.sqrt(lifeFactor) : lifeFactor);
+          (this._kinds[i] === KIND_RIPPLE_ARC ? Math.sqrt(lifeFactor) : lifeFactor);
         scaleH = baseH * lifeFactor;
         this._opacities[i] = this._baseAlpha[i];
       }
 
       if (this._surfaceBound[i] === 1 && this._kinds[i] !== KIND_SPARKLE) {
-        const tx = this._dirX[i];
-        const tz = this._dirZ[i];
-        this._basisX.set(tx, 0, tz);
-        this._basisY.set(tz, 0, -tx);
+        // Outward normal (dirX, dirZ) maps to local +Y so crescent ripple arcs bow outward.
+        const outX = this._dirX[i];
+        const outZ = this._dirZ[i];
+        this._basisX.set(-outZ, 0, outX);
+        this._basisY.set(outX, 0, outZ);
         this._basisMatrix.makeBasis(this._basisX, this._basisY, this._basisZ);
         this._dummyQuat.setFromRotationMatrix(this._basisMatrix);
       } else {

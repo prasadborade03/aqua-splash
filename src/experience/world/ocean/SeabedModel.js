@@ -50,15 +50,15 @@ float sampleSeabedTerrace(vec2 xz) {
   float islandPlateau = 1.0 - smoothstep(3.1, 12.2, dIsland);
   raw = mix(raw, 1.0, islandPlateau);
 
-  // Smooth C1-continuous 6-level terracing with organic bevels.
+  // Gentle organic terrace modulation (low blend avoids hard depth contour lines on ocean).
   float levels = 6.0;
   float scaled = clamp(raw, 0.0, 1.0) * levels;
   float idx = floor(scaled);
   float fracPart = scaled - idx;
-  float stepBlend = smoothstep(0.22, 0.78, fracPart);
+  float stepBlend = smoothstep(0.18, 0.82, fracPart);
   float terraced = clamp((idx + stepBlend) / levels, 0.0, 1.0);
 
-  return mix(raw, terraced, 0.82);
+  return mix(raw, terraced, 0.20);
 }
 
 float sampleSeabedHeight(vec2 xz) {
@@ -126,10 +126,10 @@ export function sampleSeabedTerrace(x, z) {
   const scaled = clamp(raw, 0.0, 1.0) * levels;
   const idx = Math.floor(scaled);
   const fracPart = scaled - idx;
-  const stepBlend = smoothstep(0.22, 0.78, fracPart);
+  const stepBlend = smoothstep(0.18, 0.82, fracPart);
   const terraced = clamp((idx + stepBlend) / levels, 0.0, 1.0);
 
-  return mix(raw, terraced, 0.82);
+  return mix(raw, terraced, 0.20);
 }
 
 /**

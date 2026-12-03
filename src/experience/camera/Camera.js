@@ -1,6 +1,11 @@
 import * as THREE from 'three';
+import { BOAT_TUNING } from '../world/Boat.js';
 
 const CAMERA_FOV = 36;
+const SPAWN_FRAME_BIAS_X = 5.6;
+const SPAWN_FRAME_BIAS_Z = -3.8;
+const SPAWN_BIAS_FADE_START = 2.0;
+const SPAWN_BIAS_FADE_END = 8.0;
 const MAX_AZIMUTH_OFFSET = 0.55;
 const MIN_ELEVATION_RAD = THREE.MathUtils.degToRad(35);
 const MAX_ELEVATION_RAD = THREE.MathUtils.degToRad(58);
@@ -29,7 +34,9 @@ export default class Camera {
     this.offset = new THREE.Vector3(0, 16, 16.5);
     this.targetOffsetY = 0.5;
 
-    this.target = new THREE.Vector3(0, this.targetOffsetY, 0);
+    const initialFocusX = BOAT_TUNING.initialX + SPAWN_FRAME_BIAS_X;
+    const initialFocusZ = BOAT_TUNING.initialZ + SPAWN_FRAME_BIAS_Z;
+    this.target = new THREE.Vector3(initialFocusX, this.targetOffsetY, initialFocusZ);
     this._desiredPosition = new THREE.Vector3();
     this._desiredTarget = new THREE.Vector3();
     this._orbitOffset = new THREE.Vector3().copy(this.offset);
@@ -55,7 +62,11 @@ export default class Camera {
       0.1,
       250
     );
-    this.instance.position.copy(this.offset);
+    this.instance.position.set(
+      initialFocusX + this.offset.x,
+      this.offset.y,
+      initialFocusZ + this.offset.z
+    );
     this.instance.lookAt(this.target);
     this.instance.updateMatrixWorld();
     this.scene.add(this.instance);
@@ -258,6 +269,28 @@ export default class Camera {
   }
 
   /**
+   * Computes smoothstep spawn-framing bias weight [0, 1] around the boat's initial
+   * spawn so the opening view frames Starter Island upper-right and the Boat/Title/Controls
+   * cluster in the lower-left dark-water trench, easing smoothly to 0 as the boat sails away.
+   * @param {THREE.Vector3} boatPos
+   * @returns {number}
+   * @private
+   */
+  _getSpawnFrameWeight(boatPos) {
+    const distFromSpawn = Math.hypot(
+      boatPos.x - BOAT_TUNING.initialX,
+      boatPos.z - BOAT_TUNING.initialZ
+    );
+    const t = THREE.MathUtils.clamp(
+      (distFromSpawn - SPAWN_BIAS_FADE_START) /
+        (SPAWN_BIAS_FADE_END - SPAWN_BIAS_FADE_START),
+      0,
+      1
+    );
+    return 1 - t * t * (3 - 2 * t);
+  }
+
+  /**
    * Smoothly follow the boat position using critically damped spring interpolation
    * and update the projected boat focal plane coordinate.
    * @param {number} delta - Elapsed frame time in seconds.
@@ -274,11 +307,14 @@ export default class Camera {
 
     const boatPos = boatGroup.position;
     const omega = this.followSpeed * 1.4;
+    const biasWeight = this._getSpawnFrameWeight(boatPos);
+    const focusX = boatPos.x + SPAWN_FRAME_BIAS_X * biasWeight;
+    const focusZ = boatPos.z + SPAWN_FRAME_BIAS_Z * biasWeight;
 
-    this._desiredTarget.set(boatPos.x, boatPos.y + this.targetOffsetY, boatPos.z);
+    this._desiredTarget.set(focusX, boatPos.y + this.targetOffsetY, focusZ);
     this._stepSpring(this.target, this._desiredTarget, this._targetVelocity, omega, delta);
 
-    this._desiredPosition.copy(boatPos).add(this._orbitOffset);
+    this._desiredPosition.set(focusX, boatPos.y, focusZ).add(this._orbitOffset);
     this._stepSpring(
       this.instance.position,
       this._desiredPosition,

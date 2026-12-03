@@ -1,34 +1,65 @@
 import * as THREE from 'three';
 import { sampleSeabedHeight } from './ocean/SeabedModel.js';
+import { toThreeColor } from '../utils/color.js';
+
+/**
+ * User-tunable underwater plant colors, quantity, and real-life reef group clustering.
+ */
+export const FLORA_TUNING = {
+  // Real-life reef clustering & quantity
+  patchesPerChunk: 3,         // Number of organic plant clusters per 10x10m seabed chunk
+  plantsPerPatchMin: 2,       // Minimum plants in a single cluster
+  plantsPerPatchMax: 8,       // Maximum plants in a single cluster
+  patchSpreadRadius: 2.35,    // Max radius (meters) of each cluster (tighter = denser clumps)
+  loneScatterSlots: 2,        // Extra isolated lone plants per chunk outside clusters
+  densityMultiplier: 1.0,     // Global plant quantity multiplier (e.g. 0.5 = half, 1.5 = lush)
+  minFloraY: -5.8,            // Deepest seabed elevation where plants grow
+  maxFloraY: -1.10,           // Shallowest seabed elevation where plants grow
+  scaleMin: 0.72,             // Minimum plant size multiplier
+  scaleMax: 1.32,             // Maximum plant size multiplier
+
+  // Quality presets (chunkRadius = visible range around boat, density = spawn probability)
+  quality: {
+    high: { chunkRadius: 8, density: 1.0 },
+    medium: { chunkRadius: 4, density: 0.70 },
+    low: { chunkRadius: 3, density: 0.45 },
+  },
+
+  // Underwater plant & submergence colors (edit any hex color freely)
+  colors: {
+    coral: '#229c09ff',           // Soft coral mounds & sea-fans
+    lavender: '#12550aff',        // Muted reef lavender
+    seafoam: '#7ED9C2',         // Bright seafoam kelp & fans
+    ochre: '#25b80bff',           // Warm sand-ochre starfish & accents
+    deepTeal: '#2d8a3bff',        // Deep teal kelp fronds
+    submergeShallow: '#a685d1ff', // Shallow water tint blended into plants
+    submergeDeep: '#9b652eff',    // Deep water tint blended into plants
+  },
+};
 
 const TWO_PI = Math.PI * 2;
 const CHUNK_SIZE = 10;
-const SLOTS_PER_CHUNK = 7;
+const MAX_SLOTS_PER_CHUNK =
+  FLORA_TUNING.patchesPerChunk * FLORA_TUNING.plantsPerPatchMax +
+  FLORA_TUNING.loneScatterSlots;
 
 const ISLAND_X = 8.5;
 const ISLAND_Z = -10.5;
 const ISLAND_CLEAR_RADIUS_SQ = 3.6 * 3.6;
 
-const MIN_FLORA_Y = -5.6;
-const MAX_FLORA_Y = -1.15;
-
-const QUALITY_CONFIG = {
-  high: { chunkRadius: 5, density: 1.0 },
-  medium: { chunkRadius: 4, density: 0.68 },
-  low: { chunkRadius: 3, density: 0.42 },
-};
+const QUALITY_CONFIG = FLORA_TUNING.quality;
 
 const MAX_CHUNKS_SIDE = QUALITY_CONFIG.high.chunkRadius * 2 + 1;
 const MAX_INSTANCES_PER_MESH =
-  MAX_CHUNKS_SIDE * MAX_CHUNKS_SIDE * SLOTS_PER_CHUNK;
+  MAX_CHUNKS_SIDE * MAX_CHUNKS_SIDE * MAX_SLOTS_PER_CHUNK;
 
-// Pre-converted linear colors from the required stylized coastal reef palette.
+// Pre-converted linear colors from FLORA_TUNING.colors.
 const PALETTE = [
-  new THREE.Color('#F29B8E'), // soft coral
-  new THREE.Color('#9F9BE0'), // muted lavender
-  new THREE.Color('#7ED9C2'), // seafoam
-  new THREE.Color('#E8C882'), // warm sand-ochre
-  new THREE.Color('#2D7D8A'), // deep teal
+  toThreeColor(FLORA_TUNING.colors.coral),
+  toThreeColor(FLORA_TUNING.colors.lavender),
+  toThreeColor(FLORA_TUNING.colors.seafoam),
+  toThreeColor(FLORA_TUNING.colors.ochre),
+  toThreeColor(FLORA_TUNING.colors.deepTeal),
 ];
 
 const FLORA_VERTEX_SHADER = /* glsl */ `
@@ -569,8 +600,8 @@ export default class UnderwaterFlora {
       uTime: { value: 0 },
       uSunColor: { value: new THREE.Color('#FFF6E8') },
       uSunDirection: { value: sunDirection.clone().normalize() },
-      uSubmergeShallowColor: { value: new THREE.Color('#85CED1') },
-      uSubmergeDeepColor: { value: new THREE.Color('#1B6E8C') },
+      uSubmergeShallowColor: { value: toThreeColor(FLORA_TUNING.colors.submergeShallow) },
+      uSubmergeDeepColor: { value: toThreeColor(FLORA_TUNING.colors.submergeDeep) },
       uFogColor: { value: new THREE.Color(fog?.color ?? '#85CED1') },
       uFogNear: { value: fog?.near ?? 35 },
       uFogFar: { value: fog?.far ?? 110 },
@@ -695,7 +726,157 @@ export default class UnderwaterFlora {
   }
 
   /**
-   * Rebuilds active chunk flora transforms into pre-allocated typed arrays.
+   * Places one flora instance into the coral/starfish or sea-fan/kelp instanced buffer
+   * with seabed slope alignment, height capping, and organic color/scale variation.
+   * @private
+   */
+  _placeFloraInstance(
+    wx,
+    wz,
+    cx,
+    cz,
+    slotId,
+    radialFalloff,
+    dominantKind,
+    dominantPalIdx,
+    coralBuf,
+    swayBuf,
+    coralMatrices,
+    swayMatrices,
+    counts
+  ) {
+    // Keep Starter Island sandy shore footprint clear.
+    const dIslandX = wx - ISLAND_X;
+    const dIslandZ = wz - ISLAND_Z;
+    if (dIslandX * dIslandX + dIslandZ * dIslandZ < ISLAND_CLEAR_RADIUS_SQ) {
+      return;
+    }
+
+    const seabedY = sampleSeabedHeight(wx, wz);
+    if (seabedY < FLORA_TUNING.minFloraY || seabedY > FLORA_TUNING.maxFloraY) {
+      return;
+    }
+
+    // Estimate seabed normal via finite difference so flora seats naturally on slopes.
+    const eps = 0.55;
+    const hx = sampleSeabedHeight(wx + eps, wz);
+    const hz = sampleSeabedHeight(wx, wz + eps);
+    this._tmpNormal.set(seabedY - hx, eps, seabedY - hz).normalize();
+    this._tmpNormal.lerp(this._tmpUp, 0.55).normalize();
+
+    const rTypeRaw = hash01(cx, cz, slotId, 53);
+    const rYaw = hash01(cx, cz, slotId, 71);
+    const rScale = hash01(cx, cz, slotId, 89);
+    const rColor = hash01(cx, cz, slotId, 103);
+    const rShade = hash01(cx, cz, slotId, 127);
+
+    // Bias species toward the reef patch's dominant kind (65%) while keeping natural biodiversity (35%).
+    const rType =
+      dominantKind >= 0 && hash01(cx, cz, slotId, 61) < 0.65
+        ? dominantKind
+        : rTypeRaw;
+
+    this._tmpPos.set(wx, seabedY - 0.02, wz);
+    this._tmpTiltQuat.setFromUnitVectors(this._tmpUp, this._tmpNormal);
+    this._tmpYawQuat.setFromAxisAngle(this._tmpUp, rYaw * TWO_PI);
+    this._tmpQuat.multiplyQuaternions(this._tmpTiltQuat, this._tmpYawQuat);
+
+    // Cap vertical scale in ultra-shallow spots so flora never breaks water surface.
+    const maxClearance = Math.max(0.35, -seabedY - 0.35);
+    const heightCap = Math.min(1.0, maxClearance / 0.85);
+    const shadeJitter = 0.88 + rShade * 0.22;
+    const sizeBias = 1.0 - radialFalloff * 0.26;
+    const scaleRange = FLORA_TUNING.scaleMax - FLORA_TUNING.scaleMin;
+    const unitScale = (FLORA_TUNING.scaleMin + rScale * scaleRange) * sizeBias;
+
+    if (rType < 0.48) {
+      if (counts.coral >= MAX_INSTANCES_PER_MESH) return;
+      // 0 = coral mound, 1 = tiny starfish (starfish tend to sit near outer patch edges)
+      const isStarfish = rType >= 0.31 || (radialFalloff > 0.65 && rType >= 0.24);
+      const partType = isStarfish ? 1.0 : 0.0;
+      const s = isStarfish
+        ? unitScale * 0.88
+        : unitScale * 1.04 * Math.min(1.0, heightCap + 0.2);
+
+      this._tmpScale.set(s, s * (isStarfish ? 1.0 : 0.9 + rScale * 0.25), s);
+      this._tmpMatrix.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+      this._tmpMatrix.toArray(coralMatrices, counts.coral * 16);
+
+      coralBuf.typeArray[counts.coral] = partType;
+      coralBuf.phaseArray[counts.coral] = rYaw * TWO_PI;
+      coralBuf.swayAmpArray[counts.coral] = isStarfish ? 0.0 : 0.35;
+
+      const useDominant =
+        dominantPalIdx >= 0 && hash01(cx, cz, slotId, 139) < 0.58;
+      const palIdx = useDominant
+        ? dominantPalIdx
+        : isStarfish
+          ? rColor < 0.45
+            ? 0
+            : rColor < 0.8
+              ? 3
+              : 1
+          : rColor < 0.32
+            ? 0
+            : rColor < 0.58
+              ? 1
+              : rColor < 0.82
+                ? 2
+                : 3;
+      const col = PALETTE[palIdx];
+      const cOff = counts.coral * 3;
+      coralBuf.colorArray[cOff] = col.r * shadeJitter;
+      coralBuf.colorArray[cOff + 1] = col.g * shadeJitter;
+      coralBuf.colorArray[cOff + 2] = col.b * shadeJitter;
+
+      counts.coral++;
+    } else {
+      if (counts.sway >= MAX_INSTANCES_PER_MESH) return;
+      // 0 = sea-fan cluster, 1 = kelp tuft
+      const isKelp = rType >= 0.72;
+      const partType = isKelp ? 1.0 : 0.0;
+      const baseScale = unitScale * (isKelp ? 0.98 : 0.92);
+      const sY = baseScale * heightCap;
+      const sXZ = baseScale * (0.88 + rScale * 0.22);
+
+      this._tmpScale.set(sXZ, sY, sXZ);
+      this._tmpMatrix.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+      this._tmpMatrix.toArray(swayMatrices, counts.sway * 16);
+
+      swayBuf.typeArray[counts.sway] = partType;
+      swayBuf.phaseArray[counts.sway] = rYaw * TWO_PI;
+      swayBuf.swayAmpArray[counts.sway] = isKelp ? 1.15 : 0.75;
+
+      const useDominant =
+        dominantPalIdx >= 0 && hash01(cx, cz, slotId, 149) < 0.62;
+      const palIdx = useDominant
+        ? dominantPalIdx
+        : isKelp
+          ? rColor < 0.46
+            ? 2
+            : rColor < 0.82
+              ? 4
+              : 3
+          : rColor < 0.34
+            ? 0
+            : rColor < 0.64
+              ? 1
+              : rColor < 0.85
+                ? 2
+                : 4;
+      const col = PALETTE[palIdx];
+      const cOff = counts.sway * 3;
+      swayBuf.colorArray[cOff] = col.r * shadeJitter;
+      swayBuf.colorArray[cOff + 1] = col.g * shadeJitter;
+      swayBuf.colorArray[cOff + 2] = col.b * shadeJitter;
+
+      counts.sway++;
+    }
+  }
+
+  /**
+   * Rebuilds active chunk flora transforms into pre-allocated typed arrays using
+   * natural reef cluster patches + lone scatter (like real benthic ecosystems).
    * Called only when the boat crosses a chunk boundary or quality changes.
    * @param {number} centerChunkX
    * @param {number} centerChunkZ
@@ -706,159 +887,107 @@ export default class UnderwaterFlora {
     this._dirty = false;
 
     const radius = this._chunkRadius;
-    const density = this._densityThreshold;
+    const density = Math.min(
+      1.0,
+      this._densityThreshold * FLORA_TUNING.densityMultiplier
+    );
 
-    let coralCount = 0;
-    let swayCount = 0;
+    const counts = { coral: 0, sway: 0 };
 
     const coralBuf = this._coralStarBuffers;
     const swayBuf = this._swayingBuffers;
     const coralMatrices = this.coralStarMesh.instanceMatrix.array;
     const swayMatrices = this.swayingFloraMesh.instanceMatrix.array;
 
+    const minPerPatch = Math.max(1, FLORA_TUNING.plantsPerPatchMin);
+    const maxPerPatch = Math.max(minPerPatch, FLORA_TUNING.plantsPerPatchMax);
+    const patchSpan = maxPerPatch - minPerPatch + 1;
+
     for (let dz = -radius; dz <= radius; dz++) {
       const cz = centerChunkZ + dz;
       for (let dx = -radius; dx <= radius; dx++) {
         const cx = centerChunkX + dx;
 
-        for (let slot = 0; slot < SLOTS_PER_CHUNK; slot++) {
-          const rDensity = hash01(cx, cz, slot, 11);
-          if (rDensity > density) {
+        // 1. Real-life grouped reef patches with Gaussian-like radial spread & species affinity
+        for (let p = 0; p < FLORA_TUNING.patchesPerChunk; p++) {
+          const patchGate = hash01(cx, cz, p, 11);
+          if (patchGate > density) {
             continue;
           }
 
-          const rx = hash01(cx, cz, slot, 23);
-          const rz = hash01(cx, cz, slot, 37);
-          const wx = (cx + rx) * CHUNK_SIZE;
-          const wz = (cz + rz) * CHUNK_SIZE;
+          const patchCenterX = (cx + hash01(cx, cz, p, 23)) * CHUNK_SIZE;
+          const patchCenterZ = (cz + hash01(cx, cz, p, 37)) * CHUNK_SIZE;
+          const patchCount =
+            minPerPatch + Math.floor(hash01(cx, cz, p, 41) * patchSpan);
+          const dominantKind = hash01(cx, cz, p, 47);
+          const dominantPalIdx = Math.floor(
+            hash01(cx, cz, p, 59) * PALETTE.length
+          );
 
-          // Keep Starter Island sandy shore footprint clear.
-          const dIslandX = wx - ISLAND_X;
-          const dIslandZ = wz - ISLAND_Z;
-          if (dIslandX * dIslandX + dIslandZ * dIslandZ < ISLAND_CLEAR_RADIUS_SQ) {
+          for (let m = 0; m < patchCount; m++) {
+            const slotId = 100 + p * 16 + m;
+            // Sum of two uniforms concentrates plants naturally toward the patch heart
+            const rNorm =
+              (hash01(cx, cz, slotId, 29) + hash01(cx, cz, slotId, 31)) * 0.5;
+            const angle = hash01(cx, cz, slotId, 43) * TWO_PI;
+            const dist = rNorm * FLORA_TUNING.patchSpreadRadius;
+            const wx = patchCenterX + Math.cos(angle) * dist;
+            const wz = patchCenterZ + Math.sin(angle) * dist;
+
+            this._placeFloraInstance(
+              wx,
+              wz,
+              cx,
+              cz,
+              slotId,
+              rNorm,
+              dominantKind,
+              dominantPalIdx,
+              coralBuf,
+              swayBuf,
+              coralMatrices,
+              swayMatrices,
+              counts
+            );
+          }
+        }
+
+        // 2. Occasional lone isolated plants in open sand between reef patches
+        for (let s = 0; s < FLORA_TUNING.loneScatterSlots; s++) {
+          const slotId = 500 + s;
+          if (hash01(cx, cz, slotId, 11) > density * 0.72) {
             continue;
           }
+          const wx = (cx + hash01(cx, cz, slotId, 23)) * CHUNK_SIZE;
+          const wz = (cz + hash01(cx, cz, slotId, 37)) * CHUNK_SIZE;
 
-          const seabedY = sampleSeabedHeight(wx, wz);
-          if (seabedY < MIN_FLORA_Y || seabedY > MAX_FLORA_Y) {
-            continue;
-          }
-
-          // Estimate seabed normal via finite difference so flora seats naturally on slopes.
-          const eps = 0.55;
-          const hx = sampleSeabedHeight(wx + eps, wz);
-          const hz = sampleSeabedHeight(wx, wz + eps);
-          this._tmpNormal
-            .set(seabedY - hx, eps, seabedY - hz)
-            .normalize();
-          // Blend toward world up so tall kelp/fans stay mostly upright.
-          this._tmpNormal.lerp(this._tmpUp, 0.55).normalize();
-
-          const rType = hash01(cx, cz, slot, 53);
-          const rYaw = hash01(cx, cz, slot, 71);
-          const rScale = hash01(cx, cz, slot, 89);
-          const rColor = hash01(cx, cz, slot, 103);
-          const rShade = hash01(cx, cz, slot, 127);
-
-          this._tmpPos.set(wx, seabedY - 0.02, wz);
-          this._tmpTiltQuat.setFromUnitVectors(this._tmpUp, this._tmpNormal);
-          this._tmpYawQuat.setFromAxisAngle(this._tmpUp, rYaw * TWO_PI);
-          this._tmpQuat.multiplyQuaternions(this._tmpTiltQuat, this._tmpYawQuat);
-
-          // Cap vertical scale in ultra-shallow spots so flora never breaks water surface.
-          const maxClearance = Math.max(0.35, -seabedY - 0.35);
-          const heightCap = Math.min(1.0, maxClearance / 0.85);
-          const shadeJitter = 0.9 + rShade * 0.18;
-
-          if (rType < 0.52) {
-            if (coralCount >= MAX_INSTANCES_PER_MESH) continue;
-            // 0 = coral mound, 1 = tiny starfish
-            const isStarfish = rType >= 0.33;
-            const partType = isStarfish ? 1.0 : 0.0;
-            const s = isStarfish
-              ? 0.72 + rScale * 0.45
-              : (0.78 + rScale * 0.62) * Math.min(1.0, heightCap + 0.2);
-
-            this._tmpScale.set(s, s * (isStarfish ? 1.0 : 0.9 + rScale * 0.25), s);
-            this._tmpMatrix.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
-            this._tmpMatrix.toArray(coralMatrices, coralCount * 16);
-
-            coralBuf.typeArray[coralCount] = partType;
-            coralBuf.phaseArray[coralCount] = rYaw * TWO_PI;
-            coralBuf.swayAmpArray[coralCount] = isStarfish ? 0.0 : 0.35;
-
-            const palIdx = isStarfish
-              ? rColor < 0.45
-                ? 0
-                : rColor < 0.8
-                  ? 3
-                  : 1
-              : rColor < 0.32
-                ? 0
-                : rColor < 0.58
-                  ? 1
-                  : rColor < 0.82
-                    ? 2
-                    : 3;
-            const col = PALETTE[palIdx];
-            const cOff = coralCount * 3;
-            coralBuf.colorArray[cOff] = col.r * shadeJitter;
-            coralBuf.colorArray[cOff + 1] = col.g * shadeJitter;
-            coralBuf.colorArray[cOff + 2] = col.b * shadeJitter;
-
-            coralCount++;
-          } else {
-            if (swayCount >= MAX_INSTANCES_PER_MESH) continue;
-            // 0 = sea-fan cluster, 1 = kelp tuft
-            const isKelp = rType >= 0.76;
-            const partType = isKelp ? 1.0 : 0.0;
-            const baseScale = isKelp
-              ? 0.76 + rScale * 0.48
-              : 0.74 + rScale * 0.44;
-            const sY = baseScale * heightCap;
-            const sXZ = baseScale * (0.88 + rScale * 0.22);
-
-            this._tmpScale.set(sXZ, sY, sXZ);
-            this._tmpMatrix.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
-            this._tmpMatrix.toArray(swayMatrices, swayCount * 16);
-
-            swayBuf.typeArray[swayCount] = partType;
-            swayBuf.phaseArray[swayCount] = rYaw * TWO_PI;
-            swayBuf.swayAmpArray[swayCount] = isKelp ? 1.15 : 0.75;
-
-            const palIdx = isKelp
-              ? rColor < 0.46
-                ? 2
-                : rColor < 0.82
-                  ? 4
-                  : 3
-              : rColor < 0.34
-                ? 0
-                : rColor < 0.64
-                  ? 1
-                  : rColor < 0.85
-                    ? 2
-                    : 4;
-            const col = PALETTE[palIdx];
-            const cOff = swayCount * 3;
-            swayBuf.colorArray[cOff] = col.r * shadeJitter;
-            swayBuf.colorArray[cOff + 1] = col.g * shadeJitter;
-            swayBuf.colorArray[cOff + 2] = col.b * shadeJitter;
-
-            swayCount++;
-          }
+          this._placeFloraInstance(
+            wx,
+            wz,
+            cx,
+            cz,
+            slotId,
+            0.35,
+            -1,
+            -1,
+            coralBuf,
+            swayBuf,
+            coralMatrices,
+            swayMatrices,
+            counts
+          );
         }
       }
     }
 
-    this.coralStarMesh.count = coralCount;
+    this.coralStarMesh.count = counts.coral;
     this.coralStarMesh.instanceMatrix.needsUpdate = true;
     coralBuf.typeAttr.needsUpdate = true;
     coralBuf.phaseAttr.needsUpdate = true;
     coralBuf.colorAttr.needsUpdate = true;
     coralBuf.swayAmpAttr.needsUpdate = true;
 
-    this.swayingFloraMesh.count = swayCount;
+    this.swayingFloraMesh.count = counts.sway;
     this.swayingFloraMesh.instanceMatrix.needsUpdate = true;
     swayBuf.typeAttr.needsUpdate = true;
     swayBuf.phaseAttr.needsUpdate = true;

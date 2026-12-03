@@ -35,6 +35,9 @@ export default class FloatingCard {
       frameMaterial,
       shadowMaterial,
       photoMaterials,
+      halfWidth = CARD_HALF_WIDTH,
+      halfDepth = CARD_HALF_DEPTH,
+      boundingRadius = CARD_BOUNDING_RADIUS,
     },
     poolIndex = 0
   ) {
@@ -66,9 +69,20 @@ export default class FloatingCard {
     this.group.add(this.shadowMesh);
 
     // Public pool, catalog, and spatial state
+    this.halfWidth = halfWidth;
+    this.halfDepth = halfDepth;
+    this.boundingRadius = boundingRadius;
+    this.outerWidth = halfWidth * 2;
+    this.outerHeight = halfDepth * 2;
+    this.aspect = halfWidth / Math.max(halfDepth, 0.001);
+    this.hoverLiftHeight = HOVER_LIFT_HEIGHT;
+    this.hoverScale = HOVER_SCALE;
+    this.linearDrag = LINEAR_WATER_DRAG;
+    this.angularDrag = ANGULAR_WATER_DRAG;
+    this.isTitleCard = false;
     this.boundingSphere = new THREE.Sphere(
       new THREE.Vector3(),
-      CARD_BOUNDING_RADIUS
+      boundingRadius
     );
     this.sectorKey = null;
     this.catalogEntry = null;
@@ -83,9 +97,6 @@ export default class FloatingCard {
     this.vx = 0;
     this.vz = 0;
     this.angularVelocity = 0;
-    this.halfWidth = CARD_HALF_WIDTH;
-    this.halfDepth = CARD_HALF_DEPTH;
-    this.boundingRadius = CARD_BOUNDING_RADIUS;
     this.isControlsCard = false;
 
     this._baseYaw = 0;
@@ -112,6 +123,47 @@ export default class FloatingCard {
   setMaterial(material) {
     if (material) {
       this.photoMesh.material = material;
+    }
+  }
+
+  /**
+   * Applies an aspect-matched geometry bundle so the 3D card matches its image's
+   * natural aspect ratio without clipping or stretching.
+   * @param {object} bundle
+   */
+  applyAspectBundle(bundle) {
+    if (!bundle) {
+      return;
+    }
+    if (bundle.frameGeometry && this.frameMesh.geometry !== bundle.frameGeometry) {
+      this.frameMesh.geometry = bundle.frameGeometry;
+    }
+    if (bundle.photoGeometry && this.photoMesh.geometry !== bundle.photoGeometry) {
+      this.photoMesh.geometry = bundle.photoGeometry;
+    }
+    if (bundle.shadowGeometry && this.shadowMesh.geometry !== bundle.shadowGeometry) {
+      this.shadowMesh.geometry = bundle.shadowGeometry;
+    }
+    if (Number.isFinite(bundle.photoTopY)) {
+      this.photoMesh.position.y = bundle.photoTopY;
+    }
+    if (Number.isFinite(bundle.halfWidth)) {
+      this.halfWidth = bundle.halfWidth;
+    }
+    if (Number.isFinite(bundle.halfDepth)) {
+      this.halfDepth = bundle.halfDepth;
+    }
+    if (Number.isFinite(bundle.boundingRadius)) {
+      this.boundingRadius = bundle.boundingRadius;
+    }
+    if (Number.isFinite(bundle.outerWidth)) {
+      this.outerWidth = bundle.outerWidth;
+    }
+    if (Number.isFinite(bundle.outerHeight)) {
+      this.outerHeight = bundle.outerHeight;
+    }
+    if (Number.isFinite(bundle.aspect)) {
+      this.aspect = bundle.aspect;
     }
   }
 
@@ -191,7 +243,7 @@ export default class FloatingCard {
     this.group.visible = true;
 
     this.boundingSphere.center.set(x, 0.1, z);
-    this.boundingSphere.radius = CARD_BOUNDING_RADIUS;
+    this.boundingSphere.radius = this.boundingRadius;
   }
 
   /**
@@ -257,7 +309,7 @@ export default class FloatingCard {
       this.worldX += this.vx * delta;
       this.worldZ += this.vz * delta;
 
-      const linearDrag = Math.exp(-LINEAR_WATER_DRAG * delta);
+      const linearDrag = Math.exp(-this.linearDrag * delta);
       this.vx *= linearDrag;
       this.vz *= linearDrag;
 
@@ -271,7 +323,7 @@ export default class FloatingCard {
       this._baseYaw += this.angularVelocity * delta;
       this.syncTransformCache();
 
-      const angularDrag = Math.exp(-ANGULAR_WATER_DRAG * delta);
+      const angularDrag = Math.exp(-this.angularDrag * delta);
       this.angularVelocity *= angularDrag;
       if (Math.abs(this.angularVelocity) < 1e-4) {
         this.angularVelocity = 0;
@@ -365,10 +417,10 @@ export default class FloatingCard {
       const dz = this.worldZ - boatZ;
       this.proximate = dx * dx + dz * dz <= PROXIMITY_RADIUS_SQ;
 
-      const targetScale = this.hovered ? HOVER_SCALE : 1.0;
+      const targetScale = this.hovered ? this.hoverScale : 1.0;
       this.scale += (targetScale - this.scale) * scaleLerp;
 
-      const targetLift = this.hovered ? HOVER_LIFT_HEIGHT : 0;
+      const targetLift = this.hovered ? this.hoverLiftHeight : 0;
       this._lift += (targetLift - this._lift) * (1 - Math.exp(-10 * dt));
     }
 
@@ -378,7 +430,7 @@ export default class FloatingCard {
       this.worldZ
     );
     this.boundingSphere.radius =
-      CARD_BOUNDING_RADIUS * (this.scale > 0.5 ? this.scale : 0.5);
+      this.boundingRadius * (this.scale > 0.5 ? this.scale : 0.5);
 
     if (this.inspectionHidden) {
       this.group.visible = false;

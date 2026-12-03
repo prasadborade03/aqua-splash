@@ -1,4 +1,20 @@
 import * as THREE from 'three';
+import { toThreeColor } from '../utils/color.js';
+
+/**
+ * User-tunable Starter Island palette & coastal beacon colors.
+ */
+export const ISLAND_COLORS = {
+  sand: '#F4E3C1',        // Dry sandy beach
+  wetSand: '#E6CFA4',     // Wet shoreline shoal
+  grass: '#93CAA8',       // Mint-sage grassy hills
+  palmTrunk: '#B68965',   // Palm tree trunk
+  palmFrond: '#74B58F',   // Palm fronds
+  rock: '#B6C2C4',        // Shoreline pebbles
+  beaconCream: '#FDFAF3', // Lantern post
+  beaconCoral: '#F28B7D', // Lantern cap
+  beaconGlow: '#FFF5C9',  // Warm lantern glow
+};
 
 /**
  * Charming low-poly starter island landmark positioned in the diorama view
@@ -72,63 +88,63 @@ export default class Island {
   _buildIslandMesh() {
     const sandMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xf4e3c1,
+        color: toThreeColor(ISLAND_COLORS.sand),
         roughness: 0.88,
         metalness: 0.02,
       })
     );
     const wetSandMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xe6cfa4,
+        color: toThreeColor(ISLAND_COLORS.wetSand),
         roughness: 0.8,
         metalness: 0.03,
       })
     );
     const grassMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0x93caa8,
+        color: toThreeColor(ISLAND_COLORS.grass),
         roughness: 0.84,
         metalness: 0.02,
       })
     );
     const trunkMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xb68965,
+        color: toThreeColor(ISLAND_COLORS.palmTrunk),
         roughness: 0.86,
         metalness: 0.02,
       })
     );
     const frondMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0x74b58f,
+        color: toThreeColor(ISLAND_COLORS.palmFrond),
         roughness: 0.78,
         metalness: 0.02,
       })
     );
     const rockMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xb6c2c4,
+        color: toThreeColor(ISLAND_COLORS.rock),
         roughness: 0.85,
         metalness: 0.04,
       })
     );
     const creamMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xfdfaf3,
+        color: toThreeColor(ISLAND_COLORS.beaconCream),
         roughness: 0.55,
         metalness: 0.04,
       })
     );
     const coralMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xf28b7d,
+        color: toThreeColor(ISLAND_COLORS.beaconCoral),
         roughness: 0.55,
         metalness: 0.04,
       })
     );
     this._beaconGlowMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xfff5c9,
+        color: toThreeColor(ISLAND_COLORS.beaconGlow),
         emissive: 0xffe49e,
         emissiveIntensity: 0.45,
         roughness: 0.4,

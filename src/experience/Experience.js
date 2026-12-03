@@ -120,6 +120,8 @@ export default class Experience {
           title: entry?.title || 'Aqua Splash Study',
           photographer: entry?.photographer || 'Aqua Archive',
           license: entry?.license || 'Curated Aqua Archive',
+          source: entry?.source || 'local',
+          sourceUrl: entry?.sourceUrl || '',
           hueHex: entry?.hueHex || '#85CED1',
           imageSrc: this.imageCatalog?.getModalImageSrc(entry, null) || '',
         };

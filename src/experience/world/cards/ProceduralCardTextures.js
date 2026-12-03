@@ -522,14 +522,15 @@ export function createProceduralCardTextures() {
       : createHeadlessDataTexture(spec.seaTop)
   );
 
-  const materials = textures.map(
-    (texture) =>
-      new THREE.MeshStandardMaterial({
-        map: texture,
-        roughness: 0.74,
-        metalness: 0.02,
-      })
-  );
+  const materials = textures.map((texture) => {
+    const mat = new THREE.MeshStandardMaterial({
+      map: texture,
+      roughness: 0.74,
+      metalness: 0.02,
+    });
+    mat.userData.aspect = TEXTURE_WIDTH / TEXTURE_HEIGHT;
+    return mat;
+  });
 
   const shadowTexture = hasDomCanvas
     ? createShadowTexture()

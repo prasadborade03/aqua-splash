@@ -1,0 +1,1215 @@
+import 'dotenv/config';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import {
+  analyzeImagePalette,
+  computeDHash,
+  isDuplicateHash,
+} from './lib/colorFilter.mjs';
+import { transcodeToWebP } from './lib/transcoder.mjs';
+import {
+  CATEGORY_QUERIES,
+  DEFAULT_SOURCES,
+  SOURCE_CONFIGS,
+  downloadImageBuffer,
+  expandCategoryQueries,
+  fetchSourcePage,
+  isBlockedWaterCandidate,
+} from './lib/sources.mjs';
+import {
+  addStateEntry,
+  buildManifest,
+  buildShards,
+  createDatasetStorage,
+  createEmptyState,
+  interleaveRecords,
+  loadLocalState,
+} from './lib/datasetStorage.mjs';
+
+const DEFAULT_TARGET = 1000;
+const DRY_RUN_DIR = path.resolve('.cache', 'dry-run');
+const STATE_CHECKPOINT_INTERVAL = 10;
+const MAX_PAGES_PER_QUERY = 5;
+const SOURCE_BATCH_CAP_RATIO = 0.45;
+const NUM_CATEGORIES = Object.keys(CATEGORY_QUERIES).length || 64;
+
+const SOURCE_LICENSES = Object.freeze({
+  openverse: 'Openverse / CC',
+  wikimedia: 'Wikimedia Commons',
+  unsplash: 'Unsplash License',
+  pexels: 'Pexels License',
+  pixabay: 'Pixabay License',
+});
+
+/**
+ * Print CLI usage and options.
+ */
+function printHelp() {
+  console.log(`Aqua Splash Asset Harvester
+
+Usage:
+  node scripts/harvest-aqua.mjs [options]
+
+Options:
+  -h, --help                 Show this help message and exit
+  --dry-run                  Save preview WebPs, manifest.json, and index.html to .cache/dry-run/
+  --reset                    Delete old state, shards, cards, and manifest (or .cache/dry-run) before harvesting
+  --limit=N                  Maximum number of source candidates to inspect (default: unlimited)
+  --target=N                 Target number of accepted catalog images (default: ${DEFAULT_TARGET})
+  --sources=LIST             Comma-separated sources: unsplash,openverse,wikimedia (default: ${DEFAULT_SOURCES.join(',')})
+  --out-dir=PATH             Override output dataset directory (default: DATASET_OUT_DIR or ./dataset-dist)
+  --sync-only                Sync local .cache/harvest-state.json with dataset state/harvest-state.json and exit
+
+Examples:
+  npm run harvest:dry
+  node scripts/harvest-aqua.mjs --dry-run --reset --limit=45 --sources=unsplash,openverse,wikimedia
+  npm run harvest -- --target=500 --sources=unsplash,openverse,wikimedia
+  npm run harvest:sync-state
+`);
+}
+
+/**
+ * Parse a non-negative integer CLI option value.
+ * @param {string} flag
+ * @param {string} rawValue
+ * @param {number} minValue
+ * @returns {number}
+ */
+function parseIntegerFlag(flag, rawValue, minValue = 1) {
+  if (rawValue === undefined || rawValue === '') {
+    throw new Error(`Missing value for ${flag}.`);
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isInteger(parsed) || parsed < minValue) {
+    throw new Error(`Invalid value "${rawValue}" for ${flag}. Expected an integer >= ${minValue}.`);
+  }
+  return parsed;
+}
+
+/**
+ * Parse CLI arguments into normalized options.
+ * @param {string[]} argv
+ * @returns {{
+ *   help: boolean,
+ *   dryRun: boolean,
+ *   reset: boolean,
+ *   syncOnly: boolean,
+ *   limit: number,
+ *   target: number,
+ *   sources: string[],
+ *   outDir: string | undefined,
+ * }}
+ */
+export function parseArgs(argv = process.argv.slice(2)) {
+  const options = {
+    help: false,
+    dryRun: false,
+    reset: false,
+    syncOnly: false,
+    limit: Infinity,
+    target: DEFAULT_TARGET,
+    sources: [...DEFAULT_SOURCES],
+    outDir: undefined,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+
+    if (arg === '--help' || arg === '-h') {
+      options.help = true;
+      continue;
+    }
+    if (arg === '--dry-run') {
+      options.dryRun = true;
+      continue;
+    }
+    if (arg === '--reset') {
+      options.reset = true;
+      continue;
+    }
+    if (arg === '--sync-only') {
+      options.syncOnly = true;
+      continue;
+    }
+
+    if (arg === '--limit' || arg.startsWith('--limit=')) {
+      const value = arg.includes('=') ? arg.slice('--limit='.length) : argv[++i];
+      options.limit = parseIntegerFlag('--limit', value, 0);
+      continue;
+    }
+
+    if (arg === '--target' || arg.startsWith('--target=')) {
+      const value = arg.includes('=') ? arg.slice('--target='.length) : argv[++i];
+      options.target = parseIntegerFlag('--target', value, 1);
+      continue;
+    }
+
+    if (arg === '--out-dir' || arg.startsWith('--out-dir=')) {
+      const value = arg.includes('=') ? arg.slice('--out-dir='.length) : argv[++i];
+      if (!value) {
+        throw new Error('Missing value for --out-dir.');
+      }
+      options.outDir = value;
+      continue;
+    }
+
+    if (arg === '--sources' || arg.startsWith('--sources=')) {
+      const value = arg.includes('=') ? arg.slice('--sources='.length) : argv[++i];
+      if (!value) {
+        throw new Error('Missing value for --sources.');
+      }
+      const list = value
+        .split(',')
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean);
+      if (list.length === 0) {
+        throw new Error('At least one source must be provided to --sources.');
+      }
+      options.sources = [...new Set(list)];
+      continue;
+    }
+
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  return options;
+}
+
+/**
+ * Escape HTML special characters for safe rendering in preview HTML.
+ * @param {string | number | null | undefined} value
+ * @returns {string}
+ */
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+/**
+ * Format byte count as megabytes with two decimal places.
+ * @param {number} bytes
+ * @returns {string}
+ */
+function formatMegabytes(bytes) {
+  return (Math.max(0, bytes) / (1024 * 1024)).toFixed(2);
+}
+
+/**
+ * Pause execution for a given number of milliseconds.
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
+function sleep(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Return a Fisher-Yates shuffled shallow copy of an array.
+ * @template T
+ * @param {T[]} items
+ * @returns {T[]}
+ */
+function shuffleArray(items) {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Build a catalog record compatible with jsDelivr/GitHub sharded publishing,
+ * Unsplash CDN hotlinking, and ImageCatalogService.
+ * @param {object} params
+ * @returns {object}
+ */
+function buildCatalogRecord({
+  candidate,
+  category,
+  palette,
+  dHash,
+  width,
+  height,
+  thumbWidth,
+  thumbHeight,
+  thumbBytes,
+  fullBytes,
+  thumbUrl,
+  fullUrl,
+  paletteIndex,
+  hotlink,
+}) {
+  return {
+    id: candidate.sourceId,
+    sourceId: candidate.sourceId,
+    title: candidate.title,
+    photographer: candidate.author,
+    author: candidate.author,
+    category: category || 'general',
+    colorMode: palette.mode || 'harmony',
+    paletteIndex: paletteIndex % 14,
+    hueHex: palette.dominantHex,
+    dominantHex: palette.dominantHex,
+    matchScore: Number(palette.matchScore.toFixed(4)),
+    avgLightness: Number(palette.avgLightness.toFixed(2)),
+    lumaStdDev: Number(palette.lumaStdDev.toFixed(2)),
+    dHash,
+    license: SOURCE_LICENSES[candidate.source] || 'Curated Aqua Archive',
+    source: candidate.source,
+    sourceUrl: candidate.sourceUrl,
+    hotlink: Boolean(hotlink),
+    width,
+    height,
+    thumbWidth,
+    thumbHeight,
+    thumbBytes,
+    fullBytes,
+    thumbUrl,
+    fullUrl,
+  };
+}
+
+/**
+ * Generate the HTML preview page for `--dry-run` visual color inspection.
+ * @param {object} params
+ * @returns {string}
+ */
+function renderDryRunHtml({ records, stats, sources, missingSources }) {
+  const cardsHtml =
+    records.length > 0
+      ? records
+          .map((item) => {
+            const matchPct = `${(Number(item.matchScore || 0) * 100).toFixed(1)}%`;
+            const lightness = Number(item.avgLightness || 0).toFixed(1);
+            const categoryLabel = item.category || 'general';
+            const colorModeLabel = item.colorMode || 'harmony';
+            const modeClass = colorModeLabel === 'color-pop' ? 'badge-mode-pop' : 'badge-mode-harmony';
+            const storageNote = item.hotlink
+              ? 'Unsplash hotlink (0 B)'
+              : `thumb ${((item.thumbBytes || 0) / 1024).toFixed(1)} KB · full ${((item.fullBytes || 0) / 1024).toFixed(1)} KB`;
+
+            return `<article class="card">
+      <a class="thumb-link" href="${escapeHtml(item.fullUrl)}" target="_blank" rel="noreferrer">
+        <img src="${escapeHtml(item.thumbUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />
+      </a>
+      <div class="card-body">
+        <div class="swatch-row">
+          <span class="swatch" style="background:${escapeHtml(item.dominantHex)}"></span>
+          <code>${escapeHtml(item.dominantHex)}</code>
+          <span class="badge badge-source">${escapeHtml(item.source)}</span>
+        </div>
+        <div class="badge-row">
+          <span class="badge badge-category">${escapeHtml(categoryLabel)}</span>
+          <span class="badge ${modeClass}">${escapeHtml(colorModeLabel)}</span>
+        </div>
+        <h2>${escapeHtml(item.title)}</h2>
+        <p class="meta">By ${escapeHtml(item.photographer)} &middot; Match ${matchPct} &middot; L* ${lightness}</p>
+        <p class="meta">${item.width}&times;${item.height}px &middot; ${escapeHtml(storageNote)}</p>
+      </div>
+    </article>`;
+          })
+          .join('\n    ')
+      : `<div class="empty-state">
+      <h2>No images previewed in this dry run</h2>
+      <p>${
+        missingSources.length === sources.length
+          ? 'No configured sources are available. Check UNSPLASH_ACCESS_KEY or use keyless openverse/wikimedia sources.'
+          : 'No candidate images met the Pantone 14-4812 Aqua Splash color and anti-clipart filter criteria.'
+      }</p>
+    </div>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aqua Splash Dry-Run Preview</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --aqua-primary: #85CED1;
+      --aqua-alt: #83CFD2;
+      --bg: #f3fafb;
+      --surface: #ffffff;
+      --ink: #123136;
+      --muted: #527378;
+      --border: #d4ecee;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    header {
+      max-width: 1280px;
+      margin: 0 auto 24px;
+      padding: 20px 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+    .title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .targets { display: flex; gap: 12px; align-items: center; font-size: 0.9rem; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #f9fdfe;
+    }
+    .swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      border: 1px solid rgba(0, 0, 0, 0.14);
+      display: inline-block;
+    }
+    .stats {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #f6fbfc;
+      border: 1px solid var(--border);
+    }
+    .stat strong { display: block; font-size: 1.25rem; }
+    .stat span { font-size: 0.8rem; color: var(--muted); }
+    .grid {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .thumb-link {
+      display: block;
+      aspect-ratio: 4 / 3;
+      background: #e7f4f5;
+      overflow: hidden;
+    }
+    .thumb-link img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .card-body { padding: 12px 14px; }
+    .swatch-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #e4f6f7;
+      color: #165960;
+    }
+    .badge-source {
+      margin-left: auto;
+      text-transform: uppercase;
+    }
+    .badge-category {
+      background: #eef4f5;
+      color: #2c4a50;
+    }
+    .badge-mode-harmony {
+      background: #d7f3f5;
+      color: #0e5960;
+    }
+    .badge-mode-pop {
+      background: #123136;
+      color: #85CED1;
+    }
+    .card-body h2 {
+      margin: 0 0 6px;
+      font-size: 0.95rem;
+      line-height: 1.3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .meta {
+      margin: 2px 0;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .empty-state {
+      grid-column: 1 / -1;
+      padding: 40px 24px;
+      text-align: center;
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 16px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-row">
+      <h1>Aqua Splash Dry-Run Inspection</h1>
+      <div class="targets">
+        <span class="pill"><span class="swatch" style="background:#85CED1"></span>Pantone 14-4812 #85CED1</span>
+        <span class="pill"><span class="swatch" style="background:#83CFD2"></span>Alt #83CFD2</span>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat"><strong>${stats.fetched}</strong><span>Candidates Fetched</span></div>
+      <div class="stat"><strong>${stats.saved}</strong><span>Accepted &amp; Saved</span></div>
+      <div class="stat"><strong>${stats.colorRejected}</strong><span>Color/Clipart Rejected</span></div>
+      <div class="stat"><strong>${stats.duplicateRejected}</strong><span>Duplicate Rejected</span></div>
+      <div class="stat"><strong>${formatMegabytes(stats.totalBytes)} MB</strong><span>Local WebP Storage</span></div>
+    </div>
+  </header>
+  <main class="grid">
+    ${cardsHtml}
+  </main>
+</body>
+</html>
+`;
+}
+
+/**
+ * Write dry-run WebP shards, manifest.json, and preview index.html into `.cache/dry-run/`.
+ * @param {object} params
+ */
+async function writeDryRunOutputs({ records, stats, sources, missingSources }) {
+  const thumbDir = path.join(DRY_RUN_DIR, 'cards', 'thumb');
+  const fullDir = path.join(DRY_RUN_DIR, 'cards', 'full');
+  const shardsDir = path.join(DRY_RUN_DIR, 'shards');
+
+  await Promise.all([
+    mkdir(thumbDir, { recursive: true }),
+    mkdir(fullDir, { recursive: true }),
+    mkdir(shardsDir, { recursive: true }),
+  ]);
+
+  const orderedRecords = interleaveRecords(records);
+  const shards = buildShards(orderedRecords);
+  await Promise.all(
+    shards.map((shard) =>
+      writeFile(
+        path.join(DRY_RUN_DIR, shard.key),
+        `${JSON.stringify(shard.records, null, 2)}\n`,
+        'utf8',
+      ),
+    ),
+  );
+
+  const manifest = {
+    ...buildManifest(shards, { totalImages: orderedRecords.length }),
+    mode: 'dry-run',
+    stats: {
+      fetched: stats.fetched,
+      colorRejected: stats.colorRejected,
+      duplicateRejected: stats.duplicateRejected,
+      downloadErrors: stats.downloadErrors,
+      hotlinked: stats.hotlinked,
+      transcoded: stats.transcoded,
+      saved: stats.saved,
+      estimatedStorageMb: Number(formatMegabytes(stats.totalBytes)),
+    },
+    items: orderedRecords,
+  };
+
+  await writeFile(
+    path.join(DRY_RUN_DIR, 'manifest.json'),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    'utf8',
+  );
+
+  const html = renderDryRunHtml({ records: orderedRecords, stats, sources, missingSources });
+  await writeFile(path.join(DRY_RUN_DIR, 'index.html'), html, 'utf8');
+}
+
+/**
+ * Log standardized harvest progress and final summary metrics.
+ * @param {object} stats
+ * @param {boolean} dryRun
+ */
+function logSummary(stats, dryRun) {
+  const actionLabel = dryRun ? 'Dry-run saved' : 'Dataset saved';
+  const estMb = formatMegabytes(stats.totalBytes);
+
+  console.log('');
+  console.log('=== Aqua Splash Harvest Summary ===');
+  console.log(`Fetched candidates:    ${stats.fetched}`);
+  console.log(`Color/clipart rejected:${stats.colorRejected}`);
+  console.log(`Duplicate-rejected:    ${stats.duplicateRejected}`);
+  if (stats.downloadErrors > 0) {
+    console.log(`Download/decode errors:${stats.downloadErrors}`);
+  }
+  console.log(`Hotlinked (0 B):       ${stats.hotlinked}`);
+  console.log(`Transcoded (WebP):     ${stats.transcoded}`);
+  console.log(`${actionLabel}:${' '.repeat(Math.max(1, 23 - actionLabel.length))}${stats.saved}`);
+  console.log(`Dataset WebP storage:  ${estMb} MB`);
+}
+
+/**
+ * Find which requested sources lack an API key in environment variables.
+ * @param {string[]} sources
+ * @returns {{ configured: string[], missing: string[] }}
+ */
+function inspectSourceCredentials(sources) {
+  const configured = [];
+  const missing = [];
+
+  for (const name of sources) {
+    const config = SOURCE_CONFIGS[name];
+    if (!config) {
+      continue;
+    }
+    if (!config.envKey) {
+      configured.push(name);
+      continue;
+    }
+    const value = process.env[config.envKey]?.trim();
+    if (value) {
+      configured.push(name);
+    } else {
+      missing.push(config.envKey);
+    }
+  }
+
+  return { configured, missing };
+}
+
+/**
+ * Run `--sync-only` mode to synchronize `.cache/harvest-state.json` and dataset `state/harvest-state.json`.
+ * @param {ReturnType<typeof createDatasetStorage>} dataset
+ */
+async function runSyncOnly(dataset) {
+  console.log(
+    `[harvest] Syncing local .cache/harvest-state.json with ${dataset.datasetStatePath}...`,
+  );
+  const merged = await dataset.syncState();
+  console.log(
+    `[harvest] State synced: ${merged.seenSourceIds.length} seen sourceIds, ${merged.dHashes.length} dHashes, ${Object.keys(merged.records).length} records.`,
+  );
+}
+
+/**
+ * Evaluate a single candidate (water/sky block, deduplication, Aqua palette, WebP/hotlink),
+ * persist assets if accepted, and update shared harvest context.
+ * @param {object} params
+ * @returns {Promise<boolean>} True if accepted and saved.
+ */
+async function evaluateAndSaveCandidate({ candidate, category, batchTag, ctx }) {
+  const {
+    args,
+    dataset,
+    existingCount,
+    seenSourceIds,
+    seenDHashes,
+    categoryCounts,
+    acceptedRecords,
+    stats,
+  } = ctx;
+
+  if (isBlockedWaterCandidate(candidate)) {
+    stats.colorRejected += 1;
+    return false;
+  }
+
+  if (!candidate?.sourceId || seenSourceIds.has(candidate.sourceId)) {
+    stats.duplicateRejected += 1;
+    return false;
+  }
+
+  let imageBuffer;
+  try {
+    imageBuffer = await downloadImageBuffer(candidate.downloadUrl);
+  } catch (error) {
+    stats.downloadErrors += 1;
+    console.warn(`${batchTag} Failed to download ${candidate.sourceId}: ${error.message}`);
+    return false;
+  }
+
+  let palette;
+  let dHash;
+  try {
+    palette = await analyzeImagePalette(imageBuffer);
+    if (!palette.accepted) {
+      stats.colorRejected += 1;
+      return false;
+    }
+
+    dHash = await computeDHash(imageBuffer);
+    const isDup = seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash));
+    if (isDup) {
+      stats.duplicateRejected += 1;
+      return false;
+    }
+  } catch (error) {
+    stats.downloadErrors += 1;
+    console.warn(`${batchTag} Failed to analyze ${candidate.sourceId}: ${error.message}`);
+    return false;
+  }
+
+  const isHotlink = Boolean(candidate.hotlink || candidate.source === 'unsplash');
+  let width = candidate.width || 0;
+  let height = candidate.height || 0;
+  let thumbWidth = 400;
+  let thumbHeight = height && width ? Math.round((400 * height) / width) : 300;
+  let thumbBytes = 0;
+  let fullBytes = 0;
+  let thumbUrl;
+  let fullUrl;
+
+  if (isHotlink && candidate.thumbUrl && candidate.fullUrl) {
+    thumbUrl = candidate.thumbUrl;
+    fullUrl = candidate.fullUrl;
+    stats.hotlinked += 1;
+  } else {
+    let transcoded;
+    try {
+      transcoded = await transcodeToWebP(imageBuffer);
+    } catch (error) {
+      stats.downloadErrors += 1;
+      console.warn(`${batchTag} Failed to transcode ${candidate.sourceId}: ${error.message}`);
+      return false;
+    }
+
+    const { thumb, full, thumbInfo, fullInfo } = transcoded;
+    width = fullInfo.width;
+    height = fullInfo.height;
+    thumbWidth = thumbInfo.width;
+    thumbHeight = thumbInfo.height;
+    thumbBytes = thumbInfo.size;
+    fullBytes = fullInfo.size;
+
+    if (args.dryRun) {
+      const thumbRel = `cards/thumb/${candidate.sourceId}.webp`;
+      const fullRel = `cards/full/${candidate.sourceId}.webp`;
+      await Promise.all([
+        writeFile(path.join(DRY_RUN_DIR, thumbRel), thumb),
+        writeFile(path.join(DRY_RUN_DIR, fullRel), full),
+      ]);
+      thumbUrl = `./${thumbRel}`;
+      fullUrl = `./${fullRel}`;
+    } else {
+      const savedFiles = await dataset.writeCardWebPs(candidate.sourceId, { thumb, full });
+      thumbUrl = savedFiles.thumbUrl;
+      fullUrl = savedFiles.fullUrl;
+    }
+
+    stats.transcoded += 1;
+    stats.totalBytes += thumbBytes + fullBytes;
+  }
+
+  const record = buildCatalogRecord({
+    candidate,
+    category,
+    palette,
+    dHash,
+    width,
+    height,
+    thumbWidth,
+    thumbHeight,
+    thumbBytes,
+    fullBytes,
+    thumbUrl,
+    fullUrl,
+    paletteIndex: existingCount + acceptedRecords.length,
+    hotlink: isHotlink,
+  });
+
+  seenSourceIds.add(candidate.sourceId);
+  seenDHashes.push(dHash);
+  acceptedRecords.push(record);
+  categoryCounts.set(category, (categoryCounts.get(category) || 0) + 1);
+  stats.saved += 1;
+
+  if (!args.dryRun) {
+    ctx.state = addStateEntry(ctx.state, {
+      ...record,
+      sourceId: candidate.sourceId,
+      dHash,
+    });
+    if (stats.saved % STATE_CHECKPOINT_INTERVAL === 0) {
+      await dataset.saveLocalState(ctx.state);
+    }
+  }
+
+  const modeTag = isHotlink ? 'hotlink' : 'webp';
+  console.log(
+    `${batchTag} + ${candidate.sourceId} [${modeTag}, ${category}, ${palette.mode}] (${palette.dominantHex}, match=${(palette.matchScore * 100).toFixed(0)}%, std=${palette.lumaStdDev.toFixed(1)}, ${formatMegabytes(stats.totalBytes)} MB)`,
+  );
+
+  return true;
+}
+
+/**
+ * Run a single sequential source batch iterating over shuffled under-filled categories
+ * in round-robin passes (1-2 accepted cards per category per pass).
+ * @param {object} params
+ * @returns {Promise<{ batchFetched: number, batchSaved: number }>}
+ */
+async function runSourceBatch({
+  sourceName,
+  apiKey,
+  batchTag,
+  batchLimit,
+  sourceCap,
+  remainingTarget,
+  maxPerClass,
+  ctx,
+}) {
+  const config = SOURCE_CONFIGS[sourceName];
+  const delayMs = config?.rateLimitMs ?? 500;
+  const { queriesByCategory } = expandCategoryQueries(CATEGORY_QUERIES);
+  const categories = Object.keys(queriesByCategory);
+
+  const categoryStates = new Map(
+    categories.map((cat) => [
+      cat,
+      {
+        queries: queriesByCategory[cat],
+        queryIndex: 0,
+        page: 1,
+        buffer: [],
+        exhausted: queriesByCategory[cat].length === 0,
+      },
+    ]),
+  );
+
+  let batchFetched = 0;
+  let batchSaved = 0;
+  let searchRequests = 0;
+  let consecutiveEmptySearches = 0;
+  let sourceExhausted = false;
+  let hasMadeRequest = false;
+
+  const maxSearchRequests = Number.isFinite(batchLimit)
+    ? Math.max(batchLimit * 2, 16)
+    : Infinity;
+  const maxConsecutiveEmptySearches = Number.isFinite(batchLimit)
+    ? Math.max(batchLimit, 12)
+    : 128;
+
+  const isBatchStopped = () =>
+    ctx.isInterrupted() ||
+    ctx.stats.saved >= remainingTarget ||
+    batchSaved >= sourceCap ||
+    batchFetched >= batchLimit ||
+    searchRequests >= maxSearchRequests ||
+    consecutiveEmptySearches >= maxConsecutiveEmptySearches ||
+    sourceExhausted;
+
+  const maxInspectPerPass = Number.isFinite(batchLimit)
+    ? Math.max(4, Math.ceil(batchLimit / 4))
+    : Infinity;
+  const maxAcceptPerCategoryPass = Number.isFinite(batchLimit) && batchLimit <= 30 ? 1 : 2;
+
+  console.log(
+    `${batchTag} Starting sequential batch (cap=${sourceCap}, limit=${Number.isFinite(batchLimit) ? batchLimit : 'none'}, maxPerClass=${maxPerClass})...`,
+  );
+
+  while (!isBatchStopped()) {
+    const underfilled = shuffleArray(
+      categories.filter(
+        (cat) =>
+          (ctx.categoryCounts.get(cat) || 0) < maxPerClass &&
+          !categoryStates.get(cat).exhausted,
+      ),
+    );
+
+    if (underfilled.length === 0) {
+      break;
+    }
+
+    let madeProgressInPass = false;
+
+    for (const cat of underfilled) {
+      if (isBatchStopped()) {
+        break;
+      }
+
+      const catState = categoryStates.get(cat);
+      const currentCatCount = ctx.categoryCounts.get(cat) || 0;
+      const passAcceptCap = Math.min(
+        maxAcceptPerCategoryPass,
+        maxPerClass - currentCatCount,
+        sourceCap - batchSaved,
+        remainingTarget - ctx.stats.saved,
+      );
+
+      if (passAcceptCap <= 0) {
+        continue;
+      }
+
+      if (catState.buffer.length === 0) {
+        if (catState.queryIndex >= catState.queries.length) {
+          catState.exhausted = true;
+          continue;
+        }
+
+        if (hasMadeRequest && delayMs > 0) {
+          await sleep(delayMs);
+        }
+
+        const query = catState.queries[catState.queryIndex];
+        hasMadeRequest = true;
+        madeProgressInPass = true;
+        searchRequests += 1;
+
+        let result;
+        try {
+          result = await fetchSourcePage({
+            source: sourceName,
+            apiKey,
+            query,
+            page: catState.page,
+            perPage: config.perPage,
+          });
+        } catch (error) {
+          consecutiveEmptySearches += 1;
+          console.warn(
+            `${batchTag} Query "${query}" (page ${catState.page}) failed: ${error.message}`,
+          );
+          catState.queryIndex += 1;
+          catState.page = 1;
+          if (catState.queryIndex >= catState.queries.length) {
+            catState.exhausted = true;
+          }
+          continue;
+        }
+
+        if (result.exhausted) {
+          console.warn(
+            `${batchTag} Rate limit exhausted (X-Ratelimit-Remaining=0); finishing batch cleanly.`,
+          );
+          sourceExhausted = true;
+        }
+
+        if (Array.isArray(result.items) && result.items.length > 0) {
+          consecutiveEmptySearches = 0;
+          catState.buffer.push(...result.items);
+        } else {
+          consecutiveEmptySearches += 1;
+        }
+
+        if (result.hasMore && catState.page < MAX_PAGES_PER_QUERY) {
+          catState.page += 1;
+        } else {
+          catState.queryIndex += 1;
+          catState.page = 1;
+          if (catState.queryIndex >= catState.queries.length && catState.buffer.length === 0) {
+            catState.exhausted = true;
+          }
+        }
+      }
+
+      let passAccepted = 0;
+      let passInspected = 0;
+
+      while (
+        catState.buffer.length > 0 &&
+        passAccepted < passAcceptCap &&
+        passInspected < maxInspectPerPass &&
+        !ctx.isInterrupted() &&
+        ctx.stats.saved < remainingTarget &&
+        batchSaved < sourceCap &&
+        batchFetched < batchLimit
+      ) {
+        const candidate = catState.buffer.shift();
+        madeProgressInPass = true;
+        passInspected += 1;
+        batchFetched += 1;
+        ctx.stats.fetched += 1;
+
+        const accepted = await evaluateAndSaveCandidate({
+          candidate,
+          category: cat,
+          batchTag,
+          ctx,
+        });
+        if (accepted) {
+          passAccepted += 1;
+          batchSaved += 1;
+        }
+      }
+
+      if (catState.buffer.length === 0 && catState.queryIndex >= catState.queries.length) {
+        catState.exhausted = true;
+      }
+    }
+
+    if (!madeProgressInPass) {
+      break;
+    }
+  }
+
+  console.log(
+    `${batchTag} Complete: inspected=${batchFetched}, accepted=${batchSaved}, searches=${searchRequests}.`,
+  );
+  return { batchFetched, batchSaved };
+}
+
+/**
+ * Main harvest pipeline entrypoint.
+ * @param {string[]} [argv]
+ */
+export async function main(argv = process.argv.slice(2)) {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    console.error(`[harvest] ${error.message}`);
+    console.error('Run with --help to see supported options.');
+    process.exitCode = 1;
+    return;
+  }
+
+  if (args.help) {
+    printHelp();
+    return;
+  }
+
+  const dataset = createDatasetStorage(args.outDir ? { outDir: args.outDir } : {});
+
+  if (args.syncOnly) {
+    await runSyncOnly(dataset);
+    return;
+  }
+
+  if (args.reset) {
+    if (args.dryRun) {
+      console.log(`[harvest] --reset: deleting ${DRY_RUN_DIR}...`);
+      await rm(DRY_RUN_DIR, { recursive: true, force: true });
+    } else {
+      console.log(`[harvest] --reset: deleting old dataset and state in ${dataset.outDir}...`);
+      await dataset.resetDataset();
+    }
+  }
+
+  const { configured: configuredSources, missing: missingEnvKeys } = inspectSourceCredentials(args.sources);
+
+  if (args.dryRun) {
+    await mkdir(path.join(DRY_RUN_DIR, 'cards', 'thumb'), { recursive: true });
+    await mkdir(path.join(DRY_RUN_DIR, 'cards', 'full'), { recursive: true });
+  }
+
+  let state = args.dryRun
+    ? args.reset
+      ? createEmptyState()
+      : await loadLocalState()
+    : await dataset.syncState();
+  const existingRecords = args.dryRun ? [] : await dataset.loadExistingRecords();
+  const existingCount = args.dryRun
+    ? 0
+    : Math.max(existingRecords.length, Object.keys(state.records).length);
+
+  const stats = {
+    fetched: 0,
+    colorRejected: 0,
+    duplicateRejected: 0,
+    downloadErrors: 0,
+    hotlinked: 0,
+    transcoded: 0,
+    saved: 0,
+    totalBytes: 0,
+  };
+
+  if (!args.dryRun && existingCount >= args.target) {
+    console.log(
+      `[harvest] Dataset already has ${existingCount} records (target: ${args.target}). Pass a higher --target=N to harvest more.`,
+    );
+    logSummary(stats, false);
+    return;
+  }
+
+  if (configuredSources.length === 0) {
+    console.warn(
+      `[harvest] No source API keys configured (${missingEnvKeys.join(', ') || 'all requested sources'}). Exiting cleanly with 0 candidates fetched.`,
+    );
+    if (args.dryRun) {
+      await writeDryRunOutputs({
+        records: [],
+        stats,
+        sources: args.sources,
+        missingSources: missingEnvKeys,
+      });
+      console.log(`[harvest] Wrote dry-run manifest and preview to ${DRY_RUN_DIR}`);
+    }
+    logSummary(stats, args.dryRun);
+    return;
+  }
+
+  const seenSourceIds = new Set(state.seenSourceIds);
+  const seenDHashes = [...state.dHashes];
+  const acceptedRecords = [];
+  const categoryCounts = new Map();
+  for (const existing of existingRecords) {
+    const cat = String(existing?.category || '').trim();
+    if (cat) {
+      categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
+    }
+  }
+
+  let interrupted = false;
+  const onSignal = () => {
+    interrupted = true;
+    console.warn('\n[harvest] Interrupt received; finishing current item and saving state...');
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+
+  const remainingTarget = args.dryRun ? args.target : Math.max(0, args.target - existingCount);
+  const sourceCap = Math.ceil(args.target * SOURCE_BATCH_CAP_RATIO);
+  const maxPerClass = Math.max(2, Math.ceil(args.target / NUM_CATEGORIES));
+
+  const ctx = {
+    args,
+    dataset,
+    state,
+    existingCount,
+    seenSourceIds,
+    seenDHashes,
+    categoryCounts,
+    acceptedRecords,
+    stats,
+    isInterrupted: () => interrupted,
+  };
+
+  console.log(
+    `[harvest] Starting ${args.dryRun ? 'dry-run' : 'dataset'} harvest (sources=${args.sources.join(',')}, target=${args.target}, sourceCap=${sourceCap}, maxPerClass=${maxPerClass}, limit=${Number.isFinite(args.limit) ? args.limit : 'none'}${args.dryRun ? '' : `, outDir=${dataset.outDir}`})...`,
+  );
+
+  try {
+    const hasFiniteLimit = Number.isFinite(args.limit);
+    let remainingLimit = hasFiniteLimit ? args.limit : Infinity;
+
+    for (let i = 0; i < args.sources.length; i += 1) {
+      if (interrupted || stats.saved >= remainingTarget || (hasFiniteLimit && remainingLimit <= 0)) {
+        break;
+      }
+
+      const sourceName = args.sources[i];
+      const batchTag = `[Batch ${i + 1}/${args.sources.length}: ${sourceName}]`;
+      const config = SOURCE_CONFIGS[sourceName];
+
+      if (!config) {
+        console.warn(`${batchTag} Skipping unknown source "${sourceName}".`);
+        continue;
+      }
+
+      const apiKey = config.envKey ? process.env[config.envKey]?.trim() : null;
+      if (config.envKey && !apiKey) {
+        console.warn(`${batchTag} Skipping ${sourceName}: ${config.envKey} is unset.`);
+        continue;
+      }
+
+      const remainingActiveBatches = args.sources.slice(i).filter((name) => {
+        const cfg = SOURCE_CONFIGS[name];
+        if (!cfg) {
+          return false;
+        }
+        return !cfg.envKey || Boolean(process.env[cfg.envKey]?.trim());
+      }).length;
+
+      const batchLimit = hasFiniteLimit
+        ? Math.ceil(remainingLimit / Math.max(1, remainingActiveBatches))
+        : Infinity;
+
+      const { batchFetched } = await runSourceBatch({
+        sourceName,
+        apiKey,
+        batchTag,
+        batchLimit,
+        sourceCap,
+        remainingTarget,
+        maxPerClass,
+        ctx,
+      });
+
+      if (hasFiniteLimit) {
+        remainingLimit = Math.max(0, remainingLimit - batchFetched);
+      }
+    }
+
+    state = ctx.state;
+    const interleavedAccepted = interleaveRecords(acceptedRecords);
+
+    if (args.dryRun) {
+      await writeDryRunOutputs({
+        records: interleavedAccepted,
+        stats,
+        sources: args.sources,
+        missingSources: missingEnvKeys,
+      });
+      console.log(`[harvest] Wrote dry-run WebPs, manifest.json, and index.html to ${DRY_RUN_DIR}`);
+    } else if (interleavedAccepted.length > 0) {
+      const published = await dataset.publishCatalog(interleavedAccepted, { existingRecords });
+      await dataset.saveLocalState(state);
+      await dataset.saveDatasetState(state);
+      console.log(
+        `[harvest] Published ${published.totalRecords} total records across ${published.shards.length} shard(s) in ${published.outDir}.`,
+      );
+    } else {
+      await dataset.saveLocalState(state);
+      console.log('[harvest] No new images accepted; local state preserved.');
+    }
+
+    logSummary(stats, args.dryRun);
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  }
+}
+
+const isDirectExecution =
+  typeof process.argv[1] === 'string' &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectExecution) {
+  main().catch((error) => {
+    console.error(`[harvest] Fatal error: ${error.stack || error.message}`);
+    process.exitCode = 1;
+  });
+}

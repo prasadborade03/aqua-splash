@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import FloatingCard from './cards/FloatingCard.js';
 import CardFlipAnimator from './cards/CardFlipAnimator.js';
 import CardWakeParticles from './cards/CardWakeParticles.js';
+import FloatingTitleLetters from './FloatingTitleLetters.js';
+import { BOAT_TUNING } from './Boat.js';
 import {
   createProceduralCardTextures,
   renderHighResCardDataUrl,
@@ -14,16 +16,62 @@ const ACTIVE_RADIUS = 56;
 const RECYCLE_RADIUS = 62;
 const ACTIVE_RADIUS_SQ = ACTIVE_RADIUS * ACTIVE_RADIUS;
 const RECYCLE_RADIUS_SQ = RECYCLE_RADIUS * RECYCLE_RADIUS;
-const SPAWN_CLEAR_RADIUS_SQ = 4.0 * 4.0;
+const SPAWN_CLEAR_RADIUS_SQ = 4.6 * 4.6;
 const ISLAND_CLEAR_MARGIN = 2.6;
+const TITLE_KEEP_OUT_MARGIN = 4.8;
 const TEXTURE_PALETTE_COUNT = 14;
 const CLICK_MAX_TRAVEL_PX = 6;
 const SOLVER_ITERATIONS = 3;
-const CARD_MIN_SEPARATION = 1.92;
+const CARD_MIN_SEPARATION = 2.65;
 const CARD_MIN_SEPARATION_SQ = CARD_MIN_SEPARATION * CARD_MIN_SEPARATION;
-const CONTROLS_CARD_X = -2.35;
-const CONTROLS_CARD_Z = -2.75;
-const CONTROLS_CARD_YAW = 0.12;
+
+/**
+ * User-tunable 3D image card size, thickness (depth), border, and aspect limits.
+ */
+export const CARD_CONFIG = {
+  cardScale: 2.5,        // Overall image card size multiplier (1.0 = original 2.2m, 1.40 = ~3.1m)
+  basePhotoArea: 2.8,     // Base photo area (m^2) before cardScale; keeps all ratios visually balanced
+  cardDepth: 0.2,        // Tunable 3D card thickness / extrusion depth (meters)
+  bevelThickness: 0.1,  // Rounded 3D edge bevel depth
+  bevelSize: 0.5,       // Rounded 3D edge bevel inset
+  borderPadding: 0.05,    // White rounded frame border around each photo
+  cornerRadius: 0.25,     // Rounded corner radius of the 3D frame
+  minAspect: 0.52,        // Clamp extreme tall portraits (width / height)
+  maxAspect: 2.15,        // Clamp extreme wide panoramas (width / height)
+  hoverLiftHeight: 0.44,  // Vertical lift when hovering over a card
+  hoverScale: 1.07,       // Subtle scale boost when hovering over a card
+};
+
+/**
+ * User-tunable 3D floating Controls Card dimensions, position, depth, and bold typography.
+ */
+export const CONTROLS_CARD_CONFIG = {
+  x: -6.4,
+  z: -3.00,
+  yaw: 0,
+  width: 4.85,            // Wide rectangular card hugging the controls text
+  height: 1.66,
+  depth: 0.08,            // Tunable 3D card thickness (meters)
+  bevelThickness: 0.018,
+  bevelSize: 0.018,
+  cornerRadius: 0.18,
+  facePadding: 0.14,      // Tight white border padding around text surface
+  line1FontPx: 102,       // Bold font size for 'WASD / Arrows to sail'
+  line2FontPx: 76,        // Bold font size for 'Shift / Space to boost · Click any card'
+};
+
+/**
+ * User-tunable card buoyancy & collision weight when bumped by the boat.
+ */
+export const CARD_PHYSICS_CONFIG = {
+  invMass: 0.42,          // Lower = heavier card against boat impacts (was 1.0)
+  invInertia: 0.55,       // Lower = heavier spin resistance when clipped on a corner
+  restitution: 1.06,      // Bounce factor on impact
+  separationShare: 0.56,  // Fraction of overlap pushed onto card vs. boat
+  staticPush: 0.20,       // Gentle nudge when pressing steadily against a card
+  linearWaterDrag: 3.4,   // Water resistance slowing card drift
+  angularWaterDrag: 4.2,  // Water resistance slowing card spin
+};
 
 /**
  * Deterministic 32-bit integer hash returning [0, 1) for sector/slot placement.
@@ -120,46 +168,33 @@ function createControlsCardTexture(renderer) {
     return tex;
   }
 
-  const width = 1024;
-  const height = 760;
+  const width = 1440;
+  const height = 420;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
 
-  // Clean white card face matching the white rounded frame
+  // Clean white card face hugging the controls text tightly
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle rounded inner border matching the design system corner rounding
-  traceRoundedRect(ctx, 22, 22, width - 44, height - 44, 42);
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.08)';
+  // Subtle rounded inner hairline matching the design system corner rounding
+  traceRoundedRect(ctx, 14, 14, width - 28, height - 28, 36);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)';
   ctx.lineWidth = 4;
   ctx.stroke();
 
-  // Header label
+  // Extra-bold high-contrast black text tightly centered for effortless legibility
   ctx.fillStyle = '#000000';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font =
-    '800 32px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('CONTROLS', width * 0.5, 130);
 
-  // Clean divider rule
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(220, 182);
-  ctx.lineTo(width - 220, 182);
-  ctx.stroke();
+  ctx.font = `800 ${CONTROLS_CARD_CONFIG.line1FontPx}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  ctx.fillText('WASD / Arrows to sail', width * 0.5, height * 0.34);
 
-  // Crisp black control instructions
-  ctx.fillStyle = '#000000';
-  ctx.font =
-    '700 60px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('WASD / Arrows to sail', width * 0.5, 300);
-  ctx.fillText('Shift to boost', width * 0.5, 444);
-  ctx.fillText('Click any card', width * 0.5, 588);
+  ctx.font = `800 ${CONTROLS_CARD_CONFIG.line2FontPx}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  ctx.fillText('Shift / Space to boost  ·  Click any card', width * 0.5, height * 0.70);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -177,7 +212,7 @@ function createControlsCardTexture(renderer) {
 /**
  * Manages a fixed 60-card pool of physical 3D floating image cards with infinite
  * spatial sector recycling, frustum culling, pointer hover, proximity lift,
- * catalog metadata binding, and 3D-to-2D flip inspection.
+ * dynamic aspect-matched frames, catalog metadata binding, and live 3D card preview.
  */
 export default class FloatingCards {
   /**
@@ -192,25 +227,15 @@ export default class FloatingCards {
     this.group.name = 'FloatingCards';
     this.scene.add(this.group);
 
-    // Build shared textures, geometries, and materials once at startup.
+    // Build shared textures, materials, and aspect-ratio geometry cache once at startup.
     this._textureBundle = createProceduralCardTextures();
+    /** @type {Map<number, object>} */
+    this._aspectBundles = new Map();
 
-    const frameShape = createRoundedRectShape(2.2, 1.7, 0.14);
-    this._frameGeometry = new THREE.ExtrudeGeometry(frameShape, {
-      depth: 0.055,
-      bevelEnabled: true,
-      bevelThickness: 0.015,
-      bevelSize: 0.015,
-      bevelSegments: 2,
-    });
-    this._frameGeometry.rotateX(-Math.PI / 2);
-    this._frameGeometry.translate(0, 0.015, 0);
-
-    this._photoGeometry = new THREE.PlaneGeometry(1.94, 1.44);
-    this._photoGeometry.rotateX(-Math.PI / 2);
-
-    this._shadowGeometry = new THREE.PlaneGeometry(2.55, 2.05);
-    this._shadowGeometry.rotateX(-Math.PI / 2);
+    const defaultBundle = this._getAspectBundle(4 / 3);
+    this._frameGeometry = defaultBundle.frameGeometry;
+    this._photoGeometry = defaultBundle.photoGeometry;
+    this._shadowGeometry = defaultBundle.shadowGeometry;
 
     this._frameMaterial = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -225,7 +250,7 @@ export default class FloatingCards {
       depthWrite: false,
     });
 
-    // Reusable 3D-to-2D flip animator for card modal inspection.
+    // Reusable 3D flip animator & live 3D card preview.
     this._flipAnimator = new CardFlipAnimator({
       scene: this.scene,
       frameGeometry: this._frameGeometry,
@@ -241,45 +266,88 @@ export default class FloatingCards {
     for (let i = 0; i < POOL_SIZE; i++) {
       const card = new FloatingCard(
         {
-          frameGeometry: this._frameGeometry,
-          photoGeometry: this._photoGeometry,
-          shadowGeometry: this._shadowGeometry,
+          frameGeometry: defaultBundle.frameGeometry,
+          photoGeometry: defaultBundle.photoGeometry,
+          shadowGeometry: defaultBundle.shadowGeometry,
           frameMaterial: this._frameMaterial,
           shadowMaterial: this._shadowMaterial,
           photoMaterials: this._textureBundle.materials,
+          halfWidth: defaultBundle.halfWidth,
+          halfDepth: defaultBundle.halfDepth,
+          boundingRadius: defaultBundle.boundingRadius,
         },
         i
       );
+      card.hoverLiftHeight = CARD_CONFIG.hoverLiftHeight;
+      card.hoverScale = CARD_CONFIG.hoverScale;
+      card.linearDrag = CARD_PHYSICS_CONFIG.linearWaterDrag;
+      card.angularDrag = CARD_PHYSICS_CONFIG.angularWaterDrag;
+      card.applyAspectBundle(defaultBundle);
       this._pool.push(card);
       this.group.add(card.group);
     }
 
-    // Dedicated reactive 3D floating Controls Card near spawn & boat.
+    // Dedicated rectangular text-hugging 3D floating Controls Card near spawn & boat.
+    const cw = CONTROLS_CARD_CONFIG.width;
+    const ch = CONTROLS_CARD_CONFIG.height;
+    const pad = CONTROLS_CARD_CONFIG.facePadding;
+    const cBevelT = CONTROLS_CARD_CONFIG.bevelThickness;
+    const cBevelS = CONTROLS_CARD_CONFIG.bevelSize;
+    const controlsShape = createRoundedRectShape(
+      cw,
+      ch,
+      CONTROLS_CARD_CONFIG.cornerRadius
+    );
+    this._controlsFrameGeometry = new THREE.ExtrudeGeometry(controlsShape, {
+      depth: CONTROLS_CARD_CONFIG.depth,
+      bevelEnabled: true,
+      bevelThickness: cBevelT,
+      bevelSize: cBevelS,
+      bevelSegments: 2,
+    });
+    this._controlsFrameGeometry.rotateX(-Math.PI / 2);
+    this._controlsFrameGeometry.translate(0, cBevelT, 0);
+
+    this._controlsFaceGeometry = new THREE.PlaneGeometry(cw - pad * 2, ch - pad * 2);
+    this._controlsFaceGeometry.rotateX(-Math.PI / 2);
+
+    this._controlsShadowGeometry = new THREE.PlaneGeometry(cw + 0.42, ch + 0.42);
+    this._controlsShadowGeometry.rotateX(-Math.PI / 2);
+
     this._controlsTexture = createControlsCardTexture(
       this.experience.renderer?.instance
     );
     this._controlsMaterial = new THREE.MeshStandardMaterial({
       map: this._controlsTexture,
-      roughness: 0.55,
-      metalness: 0.02,
+      roughness: 0.85,
+      metalness: 0.0,
     });
     this._controlsCard = new FloatingCard(
       {
-        frameGeometry: this._frameGeometry,
-        photoGeometry: this._photoGeometry,
-        shadowGeometry: this._shadowGeometry,
+        frameGeometry: this._controlsFrameGeometry,
+        photoGeometry: this._controlsFaceGeometry,
+        shadowGeometry: this._controlsShadowGeometry,
         frameMaterial: this._frameMaterial,
         shadowMaterial: this._shadowMaterial,
         photoMaterials: this._textureBundle.materials,
+        halfWidth: cw * 0.5 + cBevelS,
+        halfDepth: ch * 0.5 + cBevelS,
+        boundingRadius: Math.hypot(cw * 0.5 + cBevelS, ch * 0.5 + cBevelS) + 0.25,
       },
       -1
     );
+    this._controlsCard.photoMesh.position.y =
+      CONTROLS_CARD_CONFIG.depth + cBevelT * 2 + 0.004;
+    this._controlsCard.hoverLiftHeight = CARD_CONFIG.hoverLiftHeight;
+    this._controlsCard.hoverScale = CARD_CONFIG.hoverScale;
+    this._controlsCard.linearDrag = CARD_PHYSICS_CONFIG.linearWaterDrag;
+    this._controlsCard.angularDrag = CARD_PHYSICS_CONFIG.angularWaterDrag;
     this._controlsCard.isControlsCard = true;
     this._controlsCard.group.name = 'FloatingControlsCard';
     this._controlsCard.activate(
-      CONTROLS_CARD_X,
-      CONTROLS_CARD_Z,
-      CONTROLS_CARD_YAW,
+      CONTROLS_CARD_CONFIG.x,
+      CONTROLS_CARD_CONFIG.z,
+      CONTROLS_CARD_CONFIG.yaw,
       0,
       null,
       null,
@@ -289,9 +357,20 @@ export default class FloatingCards {
     this._controlsCard.group.scale.setScalar(1.0);
     this.group.add(this._controlsCard.group);
 
-    // Unified card list for physics, wave buoyancy, wake particles, and raycasting.
-    /** @type {FloatingCard[]} */
-    this._allCards = [...this._pool, this._controlsCard];
+    // Individual 3D extruded bold condensed floating letters for `AQUA SPLASH`.
+    this._titleLetters = new FloatingTitleLetters(this.experience, {
+      shadowMaterial: this._shadowMaterial,
+      controlsHeight: CONTROLS_CARD_CONFIG.height,
+    });
+    this.group.add(this._titleLetters.group);
+
+    // Unified list for physics, wave buoyancy, wake particles, and raycasting.
+    /** @type {Array<FloatingCard | object>} */
+    this._allCards = [
+      ...this._pool,
+      this._controlsCard,
+      ...this._titleLetters.getLetters(),
+    ];
 
     // Stylized anime foam & sparkle particles emitted around floating cards.
     this._cardWakeParticles = new CardWakeParticles(this.experience);
@@ -332,6 +411,9 @@ export default class FloatingCards {
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onPointerLeave = this._handlePointerLeave.bind(this);
     this._onPointerCancel = this._handlePointerCancel.bind(this);
+    this._onCatalogReady = this._backfillActiveCards.bind(this);
+
+    this.experience.imageCatalog?.on?.('catalog:ready', this._onCatalogReady);
 
     if (this.canvas) {
       this.canvas.addEventListener('pointerdown', this._onPointerDown);
@@ -344,7 +426,151 @@ export default class FloatingCards {
     // Populate initial sectors immediately if island colliders are already available;
     // otherwise defer to the first update() once World finishes constructing Island.
     if (this.experience.world?.island) {
-      this._populateSectors(0, 0);
+      this._populateSectors(BOAT_TUNING.initialX, BOAT_TUNING.initialZ);
+    }
+
+    if (this.experience.imageCatalog?.isCdnActive?.()) {
+      this._backfillActiveCards();
+    }
+  }
+
+  /**
+   * Returns (and caches) shared frame, photo, and shadow geometries matching a quantized image aspect ratio.
+   * Ensures every card matches its image's exact ratio with zero clipping or stretching.
+   * @param {number} [rawAspect=4/3]
+   * @returns {object}
+   * @private
+   */
+  _getAspectBundle(rawAspect = 4 / 3) {
+    const safeAspect = Number.isFinite(rawAspect) && rawAspect > 0 ? rawAspect : 4 / 3;
+    const clamped = THREE.MathUtils.clamp(
+      safeAspect,
+      CARD_CONFIG.minAspect,
+      CARD_CONFIG.maxAspect
+    );
+    const quantized = Math.round(clamped * 50) / 50;
+
+    const existing = this._aspectBundles.get(quantized);
+    if (existing) {
+      return existing;
+    }
+
+    const scale = CARD_CONFIG.cardScale;
+    const photoWidth = Math.sqrt(CARD_CONFIG.basePhotoArea * quantized) * scale;
+    const photoHeight = Math.sqrt(CARD_CONFIG.basePhotoArea / quantized) * scale;
+    const pad = CARD_CONFIG.borderPadding;
+    const frameWidth = photoWidth + pad * 2;
+    const frameHeight = photoHeight + pad * 2;
+    const bevelT = CARD_CONFIG.bevelThickness;
+    const bevelS = CARD_CONFIG.bevelSize;
+    const outerWidth = frameWidth + bevelS * 2;
+    const outerHeight = frameHeight + bevelS * 2;
+
+    const frameShape = createRoundedRectShape(
+      frameWidth,
+      frameHeight,
+      CARD_CONFIG.cornerRadius
+    );
+    const frameGeometry = new THREE.ExtrudeGeometry(frameShape, {
+      depth: CARD_CONFIG.cardDepth,
+      bevelEnabled: true,
+      bevelThickness: bevelT,
+      bevelSize: bevelS,
+      bevelSegments: 2,
+    });
+    frameGeometry.rotateX(-Math.PI / 2);
+    frameGeometry.translate(0, bevelT, 0);
+
+    const photoGeometry = new THREE.PlaneGeometry(photoWidth, photoHeight);
+    photoGeometry.rotateX(-Math.PI / 2);
+
+    const shadowGeometry = new THREE.PlaneGeometry(
+      outerWidth + 0.4,
+      outerHeight + 0.4
+    );
+    shadowGeometry.rotateX(-Math.PI / 2);
+
+    const photoTopY = CARD_CONFIG.cardDepth + bevelT * 2 + 0.004;
+    const halfWidth = outerWidth * 0.5;
+    const halfDepth = outerHeight * 0.5;
+    const boundingRadius = Math.hypot(halfWidth, halfDepth) + 0.22;
+
+    const bundle = {
+      aspect: quantized,
+      frameGeometry,
+      photoGeometry,
+      shadowGeometry,
+      photoTopY,
+      outerWidth,
+      outerHeight,
+      halfWidth,
+      halfDepth,
+      boundingRadius,
+    };
+
+    this._aspectBundles.set(quantized, bundle);
+    return bundle;
+  }
+
+  /**
+   * Applies a material and resizes the card's 3D frame/photo geometry to match the image's aspect ratio.
+   * @param {FloatingCard} card
+   * @param {THREE.Material} material
+   * @private
+   */
+  _applyMaterialWithAspect(card, material) {
+    if (!card || !material) {
+      return;
+    }
+    card.setMaterial(material);
+    const aspect = material.userData?.aspect;
+    if (Number.isFinite(aspect) && aspect > 0 && !card.isControlsCard) {
+      card.applyAspectBundle(this._getAspectBundle(aspect));
+    }
+    this._flipAnimator?.syncSourceMaterial?.(card);
+  }
+
+  /**
+   * Reassigns active fallback/procedural cards in the pool to real CDN entries
+   * as soon as the remote sharded catalog finishes loading.
+   * @private
+   */
+  _backfillActiveCards() {
+    const catalog = this.experience.imageCatalog;
+    if (!catalog) {
+      return;
+    }
+
+    for (let i = 0; i < POOL_SIZE; i += 1) {
+      const card = this._pool[i];
+      if (!card.active || card.retiring || card.isControlsCard) {
+        continue;
+      }
+      if (card.catalogEntry?.thumbUrl) {
+        continue;
+      }
+
+      const nextEntry = catalog.getEntry(card.sectorKey ?? i);
+      if (!nextEntry || !nextEntry.thumbUrl) {
+        continue;
+      }
+
+      card.catalogEntry = nextEntry;
+      const targetCard = card;
+      const targetEntry = nextEntry;
+      const materialOverride = catalog.getMaterialForEntry(
+        nextEntry,
+        this._textureBundle.materials,
+        (loadedMaterial) => {
+          if (targetCard.active && targetCard.catalogEntry === targetEntry) {
+            this._applyMaterialWithAspect(targetCard, loadedMaterial);
+          }
+        }
+      );
+
+      if (materialOverride && materialOverride !== card.photoMesh.material) {
+        this._applyMaterialWithAspect(card, materialOverride);
+      }
     }
   }
 
@@ -442,7 +668,7 @@ export default class FloatingCards {
     if (this._rayHits.length > 0) {
       const hitCard = this._rayHits[0].object.userData?.card;
       if (hitCard && !hitCard.retiring && !hitCard.inspectionHidden) {
-        if (hitCard.isControlsCard) {
+        if (hitCard.isControlsCard || hitCard.isTitleLetter) {
           hitCard.triggerClickPulse?.();
           this._cardWakeParticles?.emitCardBurst(
             hitCard,
@@ -493,7 +719,29 @@ export default class FloatingCards {
    * @returns {boolean}
    */
   _isClearPosition(wx, wz) {
-    if (wx * wx + wz * wz < SPAWN_CLEAR_RADIUS_SQ) {
+    const spawnDx = wx - BOAT_TUNING.initialX;
+    const spawnDz = wz - BOAT_TUNING.initialZ;
+    if (spawnDx * spawnDx + spawnDz * spawnDz < SPAWN_CLEAR_RADIUS_SQ) {
+      return false;
+    }
+
+    // Keep pooled photo cards clear of the persistent Controls Card and AQUA SPLASH letters.
+    if (
+      Math.abs(wx - CONTROLS_CARD_CONFIG.x) <
+        CONTROLS_CARD_CONFIG.width * 0.5 + TITLE_KEEP_OUT_MARGIN &&
+      Math.abs(wz - CONTROLS_CARD_CONFIG.z) <
+        CONTROLS_CARD_CONFIG.height * 0.5 + TITLE_KEEP_OUT_MARGIN
+    ) {
+      return false;
+    }
+
+    if (
+      this._titleLetters &&
+      wx > this._titleLetters.spanMinX - TITLE_KEEP_OUT_MARGIN &&
+      wx < this._titleLetters.spanMaxX + TITLE_KEEP_OUT_MARGIN &&
+      wz > this._titleLetters.spanMinZ - TITLE_KEEP_OUT_MARGIN &&
+      wz < this._titleLetters.spanMaxZ + TITLE_KEEP_OUT_MARGIN
+    ) {
       return false;
     }
 
@@ -624,13 +872,23 @@ export default class FloatingCards {
                   targetCard.active &&
                   targetCard.catalogEntry === targetEntry
                 ) {
-                  targetCard.setMaterial(loadedMaterial);
+                  this._applyMaterialWithAspect(targetCard, loadedMaterial);
                 }
               }
             );
           }
         }
 
+        const initialMat =
+          materialOverride ??
+          this._textureBundle.materials[
+          ((resolvedTexIdx % this._textureBundle.materials.length) +
+            this._textureBundle.materials.length) %
+          this._textureBundle.materials.length
+          ];
+        freeCard.applyAspectBundle(
+          this._getAspectBundle(initialMat?.userData?.aspect ?? 4 / 3)
+        );
         freeCard.activate(
           x,
           z,
@@ -653,33 +911,58 @@ export default class FloatingCards {
   /**
    * Builds the 2D modal display payload for a selected card.
    * @param {FloatingCard} card
-   * @returns {{ title: string, photographer: string, license: string, hueHex: string, imageSrc: string }}
+   * @returns {{ title: string, photographer: string, license: string, hueHex: string, imageSrc: string, thumbSrc: string }}
    */
   getModalPayload(card) {
     const entry = card?.catalogEntry;
     const paletteIndex = entry?.paletteIndex ?? 0;
     const catalog = this.experience.imageCatalog;
 
-    const imageSrc = catalog?.getModalImageSrc
-      ? catalog.getModalImageSrc(entry, renderHighResCardDataUrl)
-      : renderHighResCardDataUrl(paletteIndex);
+    let thumbSrc = '';
+    let imageSrc = '';
+
+    if (catalog?.getModalImageSources) {
+      const sources = catalog.getModalImageSources(entry, renderHighResCardDataUrl);
+      thumbSrc = sources.thumbSrc;
+      imageSrc = sources.fullSrc;
+    } else if (catalog?.getModalImageSrc) {
+      imageSrc = catalog.getModalImageSrc(entry, renderHighResCardDataUrl);
+      thumbSrc = entry?.thumbUrl || imageSrc;
+    } else {
+      imageSrc = renderHighResCardDataUrl(paletteIndex);
+      thumbSrc = imageSrc;
+    }
 
     return {
       title: entry?.title ?? 'Aqua Splash Horizon',
       photographer: entry?.photographer ?? 'Aqua Splash Archive',
       license: entry?.license ?? 'Curated Aqua Archive',
+      source: entry?.source ?? 'local',
+      sourceUrl: entry?.sourceUrl ?? '',
       hueHex: entry?.hueHex ?? '#85CED1',
       imageSrc,
+      thumbSrc,
+      aspect: card?.aspect || 4 / 3,
+      is3DPreview: true,
     };
   }
 
   /**
-   * Begins the 3D-to-2D inspection flip from the ocean up to camera center.
+   * Begins the 3D flip animation from the ocean up to camera center so the 3D card
+   * itself serves as the live preview, and upgrades its texture to `fullUrl` when available.
    * @param {FloatingCard} card
    * @param {(payload: object) => void} [onArrived]
    * @returns {object}
    */
   beginInspect(card, onArrived) {
+    const catalog = this.experience.imageCatalog;
+    if (card?.catalogEntry?.thumbUrl && catalog?.getCachedMaterial) {
+      const cachedMat = catalog.getCachedMaterial(card.catalogEntry.thumbUrl);
+      if (cachedMat) {
+        this._applyMaterialWithAspect(card, cachedMat);
+      }
+    }
+
     const payload = this.getModalPayload(card);
     const camera = this.experience.camera?.instance;
 
@@ -688,8 +971,24 @@ export default class FloatingCards {
 
     if (!camera || !card) {
       this._inspecting = false;
+      payload.is3DPreview = false;
       onArrived?.(payload);
       return payload;
+    }
+
+    // Upgrade the 3D preview card directly to high-res `fullUrl` once fetched.
+    const fullUrl = card.catalogEntry?.fullUrl;
+    if (fullUrl && fullUrl !== card.catalogEntry?.thumbUrl && catalog?.loadUrlMaterial) {
+      const targetCard = card;
+      const fullMat = catalog.loadUrlMaterial(fullUrl, (loadedFullMat) => {
+        if (this._inspecting && this._flipAnimator._sourceCard === targetCard) {
+          this._applyMaterialWithAspect(targetCard, loadedFullMat);
+          this._flipAnimator.setPreviewMaterial(loadedFullMat);
+        }
+      });
+      if (fullMat) {
+        this._applyMaterialWithAspect(card, fullMat);
+      }
     }
 
     this._flipAnimator.beginFlipToCamera(card, camera, () => {
@@ -818,6 +1117,91 @@ export default class FloatingCards {
   }
 
   /**
+   * 2D SAT overlap test between two oriented XZ rectangles (e.g. letter vs. letter or card).
+   * Populates `out` with unit normal (bodyA -> bodyB), overlap depth, and midpoint contact.
+   * @param {object} bodyA
+   * @param {object} bodyB
+   * @param {{ nx: number, nz: number, overlap: number, contactX: number, contactZ: number }} out
+   * @returns {boolean}
+   */
+  _testOBBVsOBB(bodyA, bodyB, out) {
+    const sA = Math.max(bodyA.scale, 0.5);
+    const hwA = bodyA.halfWidth * sA;
+    const hdA = bodyA.halfDepth * sA;
+    const cosA = bodyA._cosYaw;
+    const sinA = bodyA._sinYaw;
+
+    const sB = Math.max(bodyB.scale, 0.5);
+    const hwB = bodyB.halfWidth * sB;
+    const hdB = bodyB.halfDepth * sB;
+    const cosB = bodyB._cosYaw;
+    const sinB = bodyB._sinYaw;
+
+    const dx = bodyB.worldX - bodyA.worldX;
+    const dz = bodyB.worldZ - bodyA.worldZ;
+
+    const absDotSame = Math.abs(cosA * cosB + sinA * sinB);
+    const absDotCross = Math.abs(cosA * sinB - sinA * cosB);
+
+    // Axis 1: bodyA local X (cosA, -sinA)
+    let proj = dx * cosA - dz * sinA;
+    let pen = hwA + (hwB * absDotSame + hdB * absDotCross) - Math.abs(proj);
+    if (pen <= 0) {
+      return false;
+    }
+    let minPen = pen;
+    let sign = proj >= 0 ? 1 : -1;
+    let bestNx = sign * cosA;
+    let bestNz = -sign * sinA;
+
+    // Axis 2: bodyA local Z (sinA, cosA)
+    proj = dx * sinA + dz * cosA;
+    pen = hdA + (hwB * absDotCross + hdB * absDotSame) - Math.abs(proj);
+    if (pen <= 0) {
+      return false;
+    }
+    if (pen < minPen) {
+      minPen = pen;
+      sign = proj >= 0 ? 1 : -1;
+      bestNx = sign * sinA;
+      bestNz = sign * cosA;
+    }
+
+    // Axis 3: bodyB local X (cosB, -sinB)
+    proj = dx * cosB - dz * sinB;
+    pen = (hwA * absDotSame + hdA * absDotCross) + hwB - Math.abs(proj);
+    if (pen <= 0) {
+      return false;
+    }
+    if (pen < minPen) {
+      minPen = pen;
+      sign = proj >= 0 ? 1 : -1;
+      bestNx = sign * cosB;
+      bestNz = -sign * sinB;
+    }
+
+    // Axis 4: bodyB local Z (sinB, cosB)
+    proj = dx * sinB + dz * cosB;
+    pen = (hwA * absDotCross + hdA * absDotSame) + hdB - Math.abs(proj);
+    if (pen <= 0) {
+      return false;
+    }
+    if (pen < minPen) {
+      minPen = pen;
+      sign = proj >= 0 ? 1 : -1;
+      bestNx = sign * sinB;
+      bestNz = sign * cosB;
+    }
+
+    out.nx = bestNx;
+    out.nz = bestNz;
+    out.overlap = minPen;
+    out.contactX = (bodyA.worldX + bodyB.worldX) * 0.5;
+    out.contactZ = (bodyA.worldZ + bodyB.worldZ) * 0.5;
+    return true;
+  }
+
+  /**
    * Resolves dynamic card drift, boat-hull-to-card collisions (non-penetration +
    * push/spin impulse), card-to-card bumps, and card-to-island shoreline bounds.
    * @param {number} delta
@@ -861,7 +1245,8 @@ export default class FloatingCards {
 
           const bdx = boatX - card.worldX;
           const bdz = boatZ - card.worldZ;
-          if (bdx * bdx + bdz * bdz > 13.5) {
+          const broadR = card.boundingRadius + 1.8;
+          if (bdx * bdx + bdz * bdz > broadR * broadR) {
             continue;
           }
 
@@ -894,10 +1279,12 @@ export default class FloatingCards {
               }
             }
 
-            const wCard = pinnedToIsland ? 0.0 : 0.78;
+            const bodySepShare =
+              card.separationShare ?? CARD_PHYSICS_CONFIG.separationShare;
+            const wCard = pinnedToIsland ? 0.0 : bodySepShare;
             const wBoat = 1.0 - wCard;
 
-            // Immediate 100% overlap separation so the boat never enters a card.
+            // Immediate 100% overlap separation so the boat never enters a card or letter.
             if (wCard > 0) {
               card.worldX -= contact.nx * contact.overlap * wCard;
               card.worldZ -= contact.nz * contact.overlap * wCard;
@@ -926,12 +1313,19 @@ export default class FloatingCards {
 
               if (relVn < 0) {
                 const invMBoat = pinnedToIsland ? 0.25 : 0.16;
-                const invMCard = pinnedToIsland ? 0.0 : 1.0;
-                const invICard = pinnedToIsland ? 0.0 : 1.45;
+                const invMCard = pinnedToIsland
+                  ? 0.0
+                  : card.invMass ?? CARD_PHYSICS_CONFIG.invMass;
+                const invICard = pinnedToIsland
+                  ? 0.0
+                  : card.invInertia ?? CARD_PHYSICS_CONFIG.invInertia;
+                const restitution =
+                  card.restitution ?? CARD_PHYSICS_CONFIG.restitution;
                 const rCrossN = cRz * contact.nx - cRx * contact.nz;
                 const denom =
                   invMBoat + invMCard + rCrossN * rCrossN * invICard;
-                const jMag = (-1.28 * relVn) / Math.max(denom, 0.0001);
+                const jMag =
+                  (-restitution * relVn) / Math.max(denom, 0.0001);
 
                 if (!pinnedToIsland) {
                   card.applyImpulse(
@@ -959,9 +1353,11 @@ export default class FloatingCards {
                   (bOffZ * boatImpVx - bOffX * boatImpVz) * 0.22;
               } else if (!pinnedToIsland) {
                 // Gentle push nudge even on slow static contact.
+                const staticPush =
+                  card.staticPush ?? CARD_PHYSICS_CONFIG.staticPush;
                 card.applyImpulse(
-                  -contact.nx * 0.45,
-                  -contact.nz * 0.45,
+                  -contact.nx * staticPush,
+                  -contact.nz * staticPush,
                   contact.contactX,
                   contact.contactZ
                 );
@@ -983,7 +1379,7 @@ export default class FloatingCards {
         }
       }
 
-      // 2b. Card vs. Card collisions so pushed cards bump and spin neighbors.
+      // 2b. Card/Letter vs. Card/Letter collisions so pushed items bump and spin neighbors.
       for (let i = 0; i < cardCount; i++) {
         const cardA = cards[i];
         if (!cardA.active || cardA.retiring || cardA.inspectionHidden || cardA.scale < 0.25) {
@@ -998,19 +1394,56 @@ export default class FloatingCards {
 
           const dx = cardB.worldX - cardA.worldX;
           const dz = cardB.worldZ - cardA.worldZ;
-          if (Math.abs(dx) > CARD_MIN_SEPARATION || Math.abs(dz) > CARD_MIN_SEPARATION) {
-            continue;
-          }
+          const usesTightOBB = Boolean(
+            cardA.isTitleLetter ||
+            cardB.isTitleLetter ||
+            cardA.isControlsCard ||
+            cardB.isControlsCard
+          );
 
-          const distSq = dx * dx + dz * dz;
-          if (distSq >= CARD_MIN_SEPARATION_SQ) {
-            continue;
-          }
+          let nx;
+          let nz;
+          let overlap;
+          let midX;
+          let midZ;
 
-          const dist = Math.sqrt(distSq);
-          const nx = dist > 1e-5 ? dx / dist : 1;
-          const nz = dist > 1e-5 ? dz / dist : 0;
-          const overlap = (CARD_MIN_SEPARATION - dist) * 0.5;
+          if (usesTightOBB) {
+            const broadR = cardA.boundingRadius + cardB.boundingRadius;
+            if (Math.abs(dx) > broadR || Math.abs(dz) > broadR) {
+              continue;
+            }
+            if (dx * dx + dz * dz >= broadR * broadR) {
+              continue;
+            }
+            if (!this._testOBBVsOBB(cardA, cardB, contact)) {
+              continue;
+            }
+            nx = contact.nx;
+            nz = contact.nz;
+            overlap = contact.overlap * 0.5;
+            midX = contact.contactX;
+            midZ = contact.contactZ;
+          } else {
+            const minSep = Math.max(
+              CARD_MIN_SEPARATION,
+              cardA.boundingRadius + cardB.boundingRadius - 0.72
+            );
+            if (Math.abs(dx) > minSep || Math.abs(dz) > minSep) {
+              continue;
+            }
+
+            const distSq = dx * dx + dz * dz;
+            if (distSq >= minSep * minSep) {
+              continue;
+            }
+
+            const dist = Math.sqrt(distSq);
+            nx = dist > 1e-5 ? dx / dist : 1;
+            nz = dist > 1e-5 ? dz / dist : 0;
+            overlap = (minSep - dist) * 0.5;
+            midX = (cardA.worldX + cardB.worldX) * 0.5;
+            midZ = (cardA.worldZ + cardB.worldZ) * 0.5;
+          }
 
           cardA.worldX -= nx * overlap;
           cardA.worldZ -= nz * overlap;
@@ -1021,8 +1454,6 @@ export default class FloatingCards {
             const relVn = (cardB.vx - cardA.vx) * nx + (cardB.vz - cardA.vz) * nz;
             if (relVn < 0) {
               const jMag = -0.65 * relVn;
-              const midX = (cardA.worldX + cardB.worldX) * 0.5;
-              const midZ = (cardA.worldZ + cardB.worldZ) * 0.5;
               cardA.applyImpulse(-jMag * nx, -jMag * nz, midX, midZ);
               cardB.applyImpulse(jMag * nx, jMag * nz, midX, midZ);
 
@@ -1214,6 +1645,8 @@ export default class FloatingCards {
    * Removes event listeners and disposes all shared geometries, materials, and textures.
    */
   destroy() {
+    this.experience.imageCatalog?.off?.('catalog:ready', this._onCatalogReady);
+
     if (this.canvas) {
       this.canvas.removeEventListener('pointerdown', this._onPointerDown);
       this.canvas.removeEventListener('pointermove', this._onPointerMove);
@@ -1237,10 +1670,18 @@ export default class FloatingCards {
 
     this._controlsMaterial?.dispose();
     this._controlsTexture?.dispose();
+    this._controlsFrameGeometry?.dispose();
+    this._controlsFaceGeometry?.dispose();
+    this._controlsShadowGeometry?.dispose();
 
-    this._frameGeometry.dispose();
-    this._photoGeometry.dispose();
-    this._shadowGeometry.dispose();
+    this._titleLetters?.destroy();
+
+    for (const bundle of this._aspectBundles.values()) {
+      bundle.frameGeometry.dispose();
+      bundle.photoGeometry.dispose();
+      bundle.shadowGeometry.dispose();
+    }
+    this._aspectBundles.clear();
     this._frameMaterial.dispose();
     this._shadowMaterial.dispose();
     this._textureBundle.dispose();

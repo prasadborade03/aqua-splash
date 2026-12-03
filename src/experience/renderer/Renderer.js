@@ -30,11 +30,25 @@ export default class Renderer {
   }
 
   /**
+   * Compute clamped pixel ratio (`<= 1.5`, or `1.0` when `low` quality preset is active).
+   * @returns {number}
+   * @private
+   */
+  _getClampedPixelRatio() {
+    const quality = this.experience.getQuality?.();
+    if (quality === 'low') {
+      return 1.0;
+    }
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    return Math.min(this.sizes.pixelRatio, dpr, 1.5);
+  }
+
+  /**
    * Sync renderer dimensions and pixel ratio with current viewport sizes.
    */
   resize() {
+    this.instance.setPixelRatio(this._getClampedPixelRatio());
     this.instance.setSize(this.sizes.width, this.sizes.height);
-    this.instance.setPixelRatio(this.sizes.pixelRatio);
   }
 
   /**

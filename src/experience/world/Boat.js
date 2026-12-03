@@ -1,4 +1,36 @@
 import * as THREE from 'three';
+import { toThreeColor } from '../utils/color.js';
+
+/**
+ * User-tunable boat colors (hex strings like '#FDFAF3' or hex numbers like 0xfdfaf3).
+ */
+export const BOAT_COLORS = {
+  hull: '#FDFAF3',          // Main cream hull & cabin walls
+  coralTrim: '#5a3468ff',     // Waterline band, cabin roof & mast flag
+  woodDeck: '#D9B38C',      // Deck planking, mast & boom
+  sail: '#FFFDF8',          // Main sail & front jib
+  tealAccent: '#3B7A82',    // Cabin porthole trim
+};
+
+/**
+ * User-tunable boat handling and wave-tilt response parameters.
+ */
+export const BOAT_TUNING = {
+  initialX: -6.4,          // Spawn X inside the lower-left dark-water trench
+  initialZ: 4.0,           // Spawn Z directly below AQUA SPLASH letters
+  initialYawDeg: -45,      // Default heading: 45 deg clockwise toward +X / -Z
+  maxForwardSpeed: 25,
+  maxReverseSpeed: 12,
+  heaveResponsiveness: 9.0,
+  tiltResponsiveness: 15,
+  wavePitchGain: 2,
+  waveRollGain: 1,
+  steadySpeedPitch: 0.30,  // Gentle bow lift at cruising speed
+  accelSquatGain: 0.20,    // Subtle bow lift on throttle / bow dip on brake
+  turnHeelBase: 0.04,       // Minimal turn bank at low speed
+  turnHeelSpeedGain: 0.065, // Extra natural heel while carving at speed
+  chopBounceGain: 0.1,    // Tiny lively wave-chop sway when driving fast
+};
 
 /**
  * Low-poly stylized sailboat controlled via WASD / Arrow keys.
@@ -31,16 +63,20 @@ export default class Boat {
       { x: 0, z: 0, radius: 0.56, localZ: -0.82 },
       { x: 0, z: 0, radius: 0.7, localZ: 0.34 },
     ];
-    this.yaw = 0;
+    this.yaw = THREE.MathUtils.degToRad(BOAT_TUNING.initialYawDeg);
+    this.group.position.set(BOAT_TUNING.initialX, 0, BOAT_TUNING.initialZ);
+    this.group.rotation.y = this.yaw;
     this.speed = 0;
     this.angularVelocity = 0;
     this._heaveY = 0;
     this._roll = 0;
     this._pitch = 0;
+    this._prevSpeed = 0;
+    this._smoothedAccel = 0;
 
     // Tuning constants
-    this._maxForwardSpeed = 20;
-    this._maxReverseSpeed = 9;
+    this._maxForwardSpeed = BOAT_TUNING.maxForwardSpeed;
+    this._maxReverseSpeed = BOAT_TUNING.maxReverseSpeed;
     this._forwardAccel = 28;
     this._reverseAccel = 18;
     this._linearDrag = 2.6;
@@ -80,28 +116,28 @@ export default class Boat {
   _buildBoatMesh() {
     const hullMaterial = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xfdfaf3,
+        color: toThreeColor(BOAT_COLORS.hull),
         roughness: 0.45,
         metalness: 0.05,
       })
     );
     const coralMaterial = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xf28b7d,
+        color: toThreeColor(BOAT_COLORS.coralTrim),
         roughness: 0.5,
         metalness: 0.04,
       })
     );
     const woodMaterial = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xd9b38c,
+        color: toThreeColor(BOAT_COLORS.woodDeck),
         roughness: 0.7,
         metalness: 0.02,
       })
     );
     const sailMaterial = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xfffdf8,
+        color: toThreeColor(BOAT_COLORS.sail),
         roughness: 0.6,
         metalness: 0.0,
         side: THREE.DoubleSide,
@@ -109,7 +145,7 @@ export default class Boat {
     );
     const tealAccentMaterial = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0x3b7a82,
+        color: toThreeColor(BOAT_COLORS.tealAccent),
         roughness: 0.4,
         metalness: 0.1,
       })
@@ -497,17 +533,47 @@ export default class Boat {
       targetHeave = Math.sin(elapsed * 2.2) * 0.06;
     }
 
-    const heaveLerp = 1 - Math.exp(-9 * delta);
+    const heaveLerp = 1 - Math.exp(-BOAT_TUNING.heaveResponsiveness * delta);
     this._heaveY += (targetHeave - this._heaveY) * heaveLerp;
-    this.group.position.y = this._heaveY;
 
-    // Combine wave slope pitch/roll with subtle acceleration lift and turning bank.
-    const targetRoll = waveRoll * 0.8 + this.angularVelocity * 0.09;
+    // Subtle speed-coupled chop & acceleration squat (inspired by fq393/ocean-engine).
+    const safeDt = Math.max(delta, 0.001);
+    const instantAccel = THREE.MathUtils.clamp(
+      (this.speed - this._prevSpeed) / safeDt,
+      -26,
+      26
+    );
+    this._prevSpeed = this.speed;
+    this._smoothedAccel +=
+      (instantAccel - this._smoothedAccel) * (1 - Math.exp(-6.0 * delta));
+
+    const speedRatio = THREE.MathUtils.clamp(
+      this.speed / this._maxForwardSpeed,
+      -1,
+      1.5
+    );
+    const absSpeedNorm = Math.min(Math.abs(speedRatio), 1.3);
+    const accelRatio = THREE.MathUtils.clamp(this._smoothedAccel / 24, -1, 1);
+    const chopWave =
+      Math.sin(elapsed * 5.2 + this.group.position.x * 0.42 + this.group.position.z * 0.31) *
+      BOAT_TUNING.chopBounceGain *
+      absSpeedNorm;
+
+    this.group.position.y = this._heaveY + Math.abs(chopWave) * 0.65;
+
+    // Combine wave slope pitch/roll with subtle acceleration squat, turning heel, and chop sway.
+    const turnHeel =
+      this.angularVelocity *
+      (BOAT_TUNING.turnHeelBase + absSpeedNorm * BOAT_TUNING.turnHeelSpeedGain);
+    const targetRoll =
+      waveRoll * BOAT_TUNING.waveRollGain + turnHeel + chopWave * 0.7;
     const targetPitch =
-      wavePitch * 0.85 +
-      THREE.MathUtils.clamp(this.speed / this._maxForwardSpeed, -1, 1.5) * 0.055;
+      wavePitch * BOAT_TUNING.wavePitchGain +
+      speedRatio * BOAT_TUNING.steadySpeedPitch +
+      accelRatio * BOAT_TUNING.accelSquatGain +
+      chopWave * 0.45;
 
-    const tiltLerp = 1 - Math.exp(-8 * delta);
+    const tiltLerp = 1 - Math.exp(-BOAT_TUNING.tiltResponsiveness * delta);
     this._roll += (targetRoll - this._roll) * tiltLerp;
     this._pitch += (targetPitch - this._pitch) * tiltLerp;
 

@@ -1,0 +1,33 @@
+name: Weekly Aqua Splash Asset Harvest
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harvest:
+    name: Harvest & Publish Aqua Splash Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Aqua Splash harvest pipeline
+        env:
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          GITHUB_DATA_REPO: ${{ secrets.GITHUB_DATA_REPO || 'prasadborade03/aqua-splash-data' }}
+          DATASET_OUT_DIR: ./dataset-dist
+        run: node scripts/harvest-aqua.mjs --target=1000
