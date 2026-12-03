@@ -3,13 +3,13 @@ import sharp from 'sharp';
 const AQUA_SPLASH_RGB = Object.freeze([133, 206, 209]); // Pantone 14-4812 Aqua Splash (#85CED1)
 const AQUA_ALT_RGB = Object.freeze([131, 207, 210]); // #83CFD2
 
-const DEFAULT_HARMONY_DELTA_E_THRESHOLD = 26;
-const DEFAULT_HARMONY_MIN_CHROMA = 14;
-const DEFAULT_HARMONY_MIN_MATCH_SCORE = 0.26;
-const DEFAULT_COLOR_POP_DELTA_E_THRESHOLD = 22;
-const DEFAULT_COLOR_POP_MIN_CHROMA = 20;
+const DEFAULT_HARMONY_DELTA_E_THRESHOLD = 28;
+const DEFAULT_HARMONY_MIN_CHROMA = 13;
+const DEFAULT_HARMONY_MIN_MATCH_SCORE = 0.22;
+const DEFAULT_COLOR_POP_DELTA_E_THRESHOLD = 25;
+const DEFAULT_COLOR_POP_MIN_CHROMA = 18;
 const DEFAULT_COLOR_POP_MIN_MATCH_SCORE = 0.05;
-const DEFAULT_COLOR_POP_MAX_NON_AQUA_CHROMA = 17;
+const DEFAULT_COLOR_POP_MAX_NON_AQUA_CHROMA = 26;
 const DEFAULT_MIN_LUMA_STD_DEV = 8;
 const DEFAULT_MAX_FLAT_RATIO = 0.82;
 const DEFAULT_MAX_HASH_DISTANCE = 6;
@@ -244,13 +244,13 @@ function pickDominantBucketHex(buckets) {
  * @param {number} [options.threshold]
  * @param {number} [options.minChroma]
  * @param {number} [options.minMatchScore]
- * @param {number} [options.harmonyThreshold=26]
- * @param {number} [options.harmonyMinChroma=14]
- * @param {number} [options.harmonyMinMatchScore=0.26]
- * @param {number} [options.colorPopThreshold=22]
- * @param {number} [options.colorPopMinChroma=20]
+ * @param {number} [options.harmonyThreshold=28]
+ * @param {number} [options.harmonyMinChroma=13]
+ * @param {number} [options.harmonyMinMatchScore=0.22]
+ * @param {number} [options.colorPopThreshold=25]
+ * @param {number} [options.colorPopMinChroma=18]
  * @param {number} [options.colorPopMinMatchScore=0.05]
- * @param {number} [options.maxNonAquaChroma=17]
+ * @param {number} [options.maxNonAquaChroma=26]
  * @param {number} [options.minLumaStdDev=8]
  * @param {number} [options.maxFlatRatio=0.82]
  * @param {'deltaE76' | 'deltaE2000'} [options.metric='deltaE76']

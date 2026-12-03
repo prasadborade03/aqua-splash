@@ -600,6 +600,50 @@ export function createDatasetStorage(config = {}) {
     return merged;
   }
 
+  /**
+   * Flush accepted catalog shards, `manifest.json`, `.cache/harvest-state.json`,
+   * and `${DATASET_OUT_DIR}/state/harvest-state.json` to disk as an incremental checkpoint.
+   * @param {object} [options]
+   * @param {Array<object>} [options.newRecords]
+   * @param {object} [options.state]
+   * @param {Array<object>} [options.existingRecords]
+   * @param {boolean} [options.mergeExisting]
+   * @param {number} [options.shardSize]
+   * @param {number} [options.version]
+   * @param {boolean} [options.interleave]
+   */
+  async function saveCheckpoint(options = {}) {
+    const {
+      newRecords = [],
+      state,
+      existingRecords,
+      mergeExisting = true,
+      shardSize = DEFAULT_SHARD_SIZE,
+      version = 1,
+      interleave = true,
+    } = options;
+
+    let published = null;
+    if (Array.isArray(newRecords) && newRecords.length > 0) {
+      published = await publishCatalog(newRecords, {
+        existingRecords,
+        mergeExisting,
+        shardSize,
+        version,
+        interleave,
+      });
+    }
+
+    if (state) {
+      await Promise.all([
+        saveLocalState(state, localStatePath),
+        saveLocalState(state, datasetStatePath),
+      ]);
+    }
+
+    return published;
+  }
+
   return {
     outDir,
     publicBaseUrl,
@@ -610,6 +654,7 @@ export function createDatasetStorage(config = {}) {
     loadExistingManifest,
     loadExistingRecords,
     publishCatalog,
+    saveCheckpoint,
     loadLocalState: (filePath = localStatePath) => loadLocalState(filePath),
     saveLocalState: (state, filePath = localStatePath) => saveLocalState(state, filePath),
     loadDatasetState: () => loadLocalState(datasetStatePath),

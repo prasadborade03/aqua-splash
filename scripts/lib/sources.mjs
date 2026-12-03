@@ -1,5 +1,7 @@
-const DEFAULT_TIMEOUT_MS = 15000;
-const DEFAULT_DOWNLOAD_TIMEOUT_MS = 25000;
+export const DEFAULT_TIMEOUT_MS = 8000;
+export const DEFAULT_PREVIEW_TIMEOUT_MS = 6000;
+export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 10000;
+export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_BACKOFF_MS = 500;
 const DEFAULT_MAX_PAGES_PER_QUERY = 5;
@@ -668,7 +670,9 @@ export const CURATED_QUERIES = Object.values(CATEGORY_QUERIES).flat();
 export const BLOCKED_WATER_TERMS =
   /\b(ocean|sea|seascape|beach|shoreline|waves|lagoon|swimming pool|underwater|coral reef|sky|clouds|horizon|water surface)\b/i;
 
-export const DEFAULT_SOURCES = ['unsplash', 'openverse', 'wikimedia'];
+export const BLOCKED_IMAGE_HOSTS = ['geograph.org.uk'];
+
+export const DEFAULT_SOURCES = ['unsplash', 'artic', 'openverse', 'wikimedia'];
 
 export const SOURCE_CONFIGS = {
   unsplash: {
@@ -676,10 +680,17 @@ export const SOURCE_CONFIGS = {
     perPage: 30,
     rateLimitMs: 750,
   },
+  artic: {
+    envKey: null,
+    perPage: 30,
+    rateLimitMs: 300,
+    maxRetries: 2,
+  },
   openverse: {
     envKey: null,
     perPage: 20,
-    rateLimitMs: 1200,
+    rateLimitMs: 650,
+    maxRetries: 1,
   },
   wikimedia: {
     envKey: null,
@@ -726,31 +737,84 @@ function shuffleArray(items) {
 }
 
 /**
+ * Simplify a multi-word color-subject query into a crisp 2-word query
+ * (e.g., "turquoise oil painting" -> "turquoise painting", "pastel blue lotus" -> "blue lotus").
+ * @param {string} query
+ * @returns {string}
+ */
+export function simplifyToTwoWordQuery(query) {
+  const words = String(query ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .split(' ')
+    .filter(Boolean);
+
+  if (words.length <= 2) {
+    return words.join(' ');
+  }
+
+  const firstWord =
+    words[0].toLowerCase() === 'pastel' &&
+    words.length >= 3 &&
+    /^(blue|cyan|mint|aqua|teal|turquoise)$/i.test(words[1])
+      ? words[1]
+      : words[0];
+
+  return `${firstWord} ${words[words.length - 1]}`;
+}
+
+/**
  * Expand category base keywords with rotating modifiers, deduplicated and shuffled.
  * Accepts either a category map (`Record<string, string[]>`) or a flat `string[]`.
+ * When `options.prioritizeTwoWord` is true (or `options.source` is `wikimedia`/`openverse`),
+ * crisp 2-word queries are prioritized ahead of 3-word base and modifier-expanded queries.
  * @param {Record<string, string[]> | string[]} [categoryQueries]
+ * @param {{ prioritizeTwoWord?: boolean, source?: string }} [options]
  * @returns {{
  *   queriesByCategory: Record<string, string[]>,
  *   allQueries: Array<{ category: string, query: string }>,
  *   totalUniqueCount: number,
  * }}
  */
-export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES) {
+export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES, options = {}) {
   const categoryMap = Array.isArray(categoryQueries)
     ? { default: categoryQueries }
     : categoryQueries && typeof categoryQueries === 'object'
       ? categoryQueries
       : {};
 
+  const sourceHint = String(options?.source || '').trim().toLowerCase();
+  const prioritizeTwoWord =
+    Boolean(options?.prioritizeTwoWord) ||
+    sourceHint === 'wikimedia' ||
+    sourceHint === 'openverse';
+
   const seenGlobal = new Set();
   const queriesByCategory = {};
+  const allTwoWordEntries = [];
   const allBaseEntries = [];
   const allModifiedEntries = [];
 
   for (const [category, rawKeywords] of Object.entries(categoryMap)) {
     const keywords = Array.isArray(rawKeywords) ? rawKeywords : [];
+    const twoWordQueries = [];
     const baseQueries = [];
     const modifiedQueries = [];
+
+    if (prioritizeTwoWord) {
+      for (const rawKeyword of keywords) {
+        const twoWord = simplifyToTwoWordQuery(rawKeyword);
+        if (!twoWord) {
+          continue;
+        }
+        const normalizedKey = twoWord.toLowerCase();
+        if (seenGlobal.has(normalizedKey)) {
+          continue;
+        }
+        seenGlobal.add(normalizedKey);
+        twoWordQueries.push(twoWord);
+      }
+    }
 
     for (const rawKeyword of keywords) {
       const base = String(rawKeyword ?? '').trim().replace(/\s+/g, ' ');
@@ -776,10 +840,18 @@ export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES) {
       }
     }
 
+    const shuffledTwoWord = shuffleArray(twoWordQueries);
     const shuffledBase = shuffleArray(baseQueries);
     const shuffledModified = shuffleArray(modifiedQueries);
-    queriesByCategory[category] = [...shuffledBase, ...shuffledModified];
+    queriesByCategory[category] = [
+      ...shuffledTwoWord,
+      ...shuffledBase,
+      ...shuffledModified,
+    ];
 
+    for (const query of shuffledTwoWord) {
+      allTwoWordEntries.push({ category, query });
+    }
     for (const query of shuffledBase) {
       allBaseEntries.push({ category, query });
     }
@@ -789,6 +861,7 @@ export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES) {
   }
 
   const allQueries = [
+    ...shuffleArray(allTwoWordEntries),
     ...shuffleArray(allBaseEntries),
     ...shuffleArray(allModifiedEntries),
   ];
@@ -798,6 +871,50 @@ export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES) {
     allQueries,
     totalUniqueCount: allQueries.length,
   };
+}
+
+const ARTIC_PRIORITY_SUBJECT_RE =
+  /\b(painting|print|poster|ceramic|textile|sculpture|illustration|architecture|glass|pottery|portrait|landscape|vase|bowl|lamp|map|globe|chair|botanical|flower|bird|mask|book|paper)\b/i;
+
+/**
+ * Return source-tailored expanded queries (prioritizing 2-word queries for Wikimedia/Openverse
+ * and museum-subject base keywords for Art Institute of Chicago).
+ * @param {string} sourceName
+ * @param {Record<string, string[]> | string[]} [categoryQueries]
+ * @returns {ReturnType<typeof expandCategoryQueries>}
+ */
+export function getQueriesForSource(sourceName, categoryQueries = CATEGORY_QUERIES) {
+  const normalizedSource = String(sourceName || '').trim().toLowerCase();
+  if (normalizedSource === 'wikimedia' || normalizedSource === 'openverse') {
+    return expandCategoryQueries(categoryQueries, { prioritizeTwoWord: true });
+  }
+
+  if (normalizedSource !== 'artic') {
+    return expandCategoryQueries(categoryQueries);
+  }
+
+  const categoryMap = Array.isArray(categoryQueries)
+    ? { default: categoryQueries }
+    : categoryQueries && typeof categoryQueries === 'object'
+      ? categoryQueries
+      : {};
+
+  const reordered = {};
+  for (const [category, rawKeywords] of Object.entries(categoryMap)) {
+    const keywords = Array.isArray(rawKeywords) ? rawKeywords : [];
+    const prioritized = [];
+    const rest = [];
+    for (const kw of keywords) {
+      if (ARTIC_PRIORITY_SUBJECT_RE.test(String(kw ?? ''))) {
+        prioritized.push(kw);
+      } else {
+        rest.push(kw);
+      }
+    }
+    reordered[category] = [...prioritized, ...rest];
+  }
+
+  return expandCategoryQueries(reordered);
 }
 
 /**
@@ -881,6 +998,67 @@ export function isBlockedWaterCandidate(candidate) {
 }
 
 /**
+ * Return true when a URL belongs to a slow or bot-challenged image host (exact host or subdomain).
+ * @param {string | undefined | null} rawUrl
+ * @returns {boolean}
+ */
+export function isBlockedImageHost(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    return false;
+  }
+
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return false;
+  }
+
+  let hostname = '';
+  try {
+    hostname = new URL(trimmed).hostname;
+  } catch {
+    if (!trimmed.includes('://')) {
+      try {
+        hostname = new URL(`https://${trimmed}`).hostname;
+      } catch {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+
+  const normalizedHost = hostname.toLowerCase().replace(/\.+$/, '');
+  if (!normalizedHost) {
+    return false;
+  }
+
+  return BLOCKED_IMAGE_HOSTS.some((blocked) => {
+    const target = String(blocked || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^\.+|\.+$/g, '');
+    return Boolean(target) && (normalizedHost === target || normalizedHost.endsWith(`.${target}`));
+  });
+}
+
+/**
+ * Return true when a candidate should be skipped due to blocked water terms or blocked image hosts.
+ * @param {object | null | undefined} candidate
+ * @returns {boolean}
+ */
+function isBlockedCandidate(candidate) {
+  if (!candidate || typeof candidate !== 'object') {
+    return false;
+  }
+  return (
+    isBlockedWaterCandidate(candidate) ||
+    isBlockedImageHost(candidate.downloadUrl) ||
+    isBlockedImageHost(candidate.previewUrl) ||
+    isBlockedImageHost(candidate.sourceUrl)
+  );
+}
+
+/**
  * Append Unsplash UTM referral parameters safely to a landing URL.
  * @param {string} rawUrl
  * @returns {string}
@@ -906,6 +1084,7 @@ function appendUnsplashReferral(rawUrl) {
  *   sourceId: string,
  *   source: string,
  *   downloadUrl: string,
+ *   previewUrl?: string,
  *   width: number,
  *   height: number,
  *   author: string,
@@ -932,6 +1111,10 @@ export function normalizeCandidate(candidate) {
     sourceUrl: String(candidate?.sourceUrl || '').trim(),
     title: String(candidate?.title || 'Aqua Splash').trim() || 'Aqua Splash',
   };
+
+  if (candidate?.previewUrl) {
+    normalized.previewUrl = String(candidate.previewUrl).trim();
+  }
 
   const description = stripHtml(candidate?.description);
   if (description) {
@@ -989,7 +1172,7 @@ export function normalizePexelsPhoto(photo) {
     description: photo.alt || '',
   });
 
-  return isBlockedWaterCandidate(candidate) ? null : candidate;
+  return isBlockedCandidate(candidate) ? null : candidate;
 }
 
 /**
@@ -1002,9 +1185,10 @@ export function normalizeUnsplashPhoto(photo) {
     return null;
   }
 
+  const previewUrl = photo.urls?.thumb || '';
   const thumbUrl = photo.urls?.small || photo.urls?.regular || '';
   const fullUrl = photo.urls?.regular || photo.urls?.full || photo.urls?.small || '';
-  const downloadUrl = photo.urls?.thumb || thumbUrl || fullUrl;
+  const downloadUrl = previewUrl || thumbUrl || fullUrl;
 
   if (!downloadUrl || !thumbUrl || !fullUrl) {
     return null;
@@ -1013,6 +1197,7 @@ export function normalizeUnsplashPhoto(photo) {
   const candidate = normalizeCandidate({
     sourceId: `unsplash-${sanitizeSourceIdPart(photo.id)}`,
     source: 'unsplash',
+    previewUrl,
     downloadUrl,
     thumbUrl,
     fullUrl,
@@ -1026,7 +1211,7 @@ export function normalizeUnsplashPhoto(photo) {
     tags: photo.tags,
   });
 
-  return isBlockedWaterCandidate(candidate) ? null : candidate;
+  return isBlockedCandidate(candidate) ? null : candidate;
 }
 
 /**
@@ -1061,7 +1246,7 @@ export function normalizePixabayHit(hit) {
     tags: hit.tags,
   });
 
-  return isBlockedWaterCandidate(candidate) ? null : candidate;
+  return isBlockedCandidate(candidate) ? null : candidate;
 }
 
 const NON_VISUAL_OR_DOC_EXT_RE = /\.(pdf|djvu|txt|doc|docx|rtf|csv|html|xml)(?:[?#]|$)/i;
@@ -1093,6 +1278,7 @@ export function normalizeOpenverseImage(item) {
     return null;
   }
 
+  const previewUrl = item.thumbnail || '';
   const downloadUrl = item.url || item.thumbnail || '';
   if (!downloadUrl) {
     return null;
@@ -1101,6 +1287,7 @@ export function normalizeOpenverseImage(item) {
   const candidate = normalizeCandidate({
     sourceId: `openverse-${sanitizeSourceIdPart(item.id)}`,
     source: 'openverse',
+    previewUrl,
     downloadUrl,
     width,
     height,
@@ -1111,7 +1298,62 @@ export function normalizeOpenverseImage(item) {
     tags: item.tags,
   });
 
-  return isBlockedWaterCandidate(candidate) ? null : candidate;
+  return isBlockedCandidate(candidate) ? null : candidate;
+}
+
+/**
+ * Normalize an Art Institute of Chicago public-domain artwork record.
+ * Builds IIIF preview (400px) and download (1000px) URLs from `artwork.image_id`.
+ * @param {object} artwork
+ * @returns {ReturnType<typeof normalizeCandidate> | null}
+ */
+export function normalizeArticArtwork(artwork) {
+  if (!artwork || artwork.id == null || !artwork.image_id) {
+    return null;
+  }
+
+  const imageId = String(artwork.image_id).trim();
+  if (!imageId) {
+    return null;
+  }
+
+  const width = Number(artwork.thumbnail?.width) || 0;
+  const height = Number(artwork.thumbnail?.height) || 0;
+  if (
+    (width > 0 && width < MIN_CREATIVE_DIMENSION) ||
+    (height > 0 && height < MIN_CREATIVE_DIMENSION)
+  ) {
+    return null;
+  }
+
+  const encodedImageId = encodeURIComponent(imageId);
+  const previewUrl = `https://www.artic.edu/iiif/2/${encodedImageId}/full/400,/0/default.jpg`;
+  const downloadUrl = `https://www.artic.edu/iiif/2/${encodedImageId}/full/1000,/0/default.jpg`;
+  const sourceUrl = `https://www.artic.edu/artworks/${encodeURIComponent(String(artwork.id).trim())}`;
+
+  const title = stripHtml(artwork.title) || 'Aqua Splash';
+  const author =
+    stripHtml(artwork.artist_title) ||
+    stripHtml(artwork.artist_display) ||
+    'Art Institute of Chicago';
+  const description = stripHtml(artwork.thumbnail?.alt_text || artwork.artist_display || '');
+  const artworkType = stripHtml(artwork.artwork_type_title);
+
+  const candidate = normalizeCandidate({
+    sourceId: `artic-${sanitizeSourceIdPart(artwork.id)}`,
+    source: 'artic',
+    previewUrl,
+    downloadUrl,
+    width,
+    height,
+    author,
+    sourceUrl,
+    title,
+    description,
+    tags: artworkType ? [artworkType] : undefined,
+  });
+
+  return isBlockedCandidate(candidate) ? null : candidate;
 }
 
 /**
@@ -1154,7 +1396,11 @@ export function normalizeWikimediaPage(page) {
   const description = stripHtml(meta.ImageDescription?.value);
   const titleText = String(page.title || '').replace(/^File:/i, '');
 
-  const downloadUrl = info.thumburl || info.url || '';
+  const previewUrl = info.thumburl ? String(info.thumburl).trim() : '';
+  const downloadUrl =
+    info.width > 1200 && previewUrl.includes('/320px-')
+      ? previewUrl.replace('/320px-', '/1200px-')
+      : info.url || previewUrl || '';
   if (!downloadUrl) {
     return null;
   }
@@ -1168,6 +1414,7 @@ export function normalizeWikimediaPage(page) {
   const candidate = normalizeCandidate({
     sourceId: `wikimedia-${sanitizeSourceIdPart(page.pageid)}`,
     source: 'wikimedia',
+    previewUrl,
     downloadUrl,
     width,
     height,
@@ -1179,7 +1426,7 @@ export function normalizeWikimediaPage(page) {
   });
 
   if (
-    isBlockedWaterCandidate(candidate) ||
+    isBlockedCandidate(candidate) ||
     BLOCKED_WATER_TERMS.test(`${titleText} ${objectName} ${categories} ${description}`)
   ) {
     return null;
@@ -1225,15 +1472,103 @@ function parseRateLimitRemaining(headers) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+const MAX_TIMEOUT_RETRIES = 1;
+const MAX_TIMEOUT_BACKOFF_MS = 250;
+
+/**
+ * Return true when an error represents a timeout or abort failure.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isTimeoutOrAbortError(error) {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const name = String(error.name || '');
+  const code = String(error.code || '');
+  const message = String(error.message || '');
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ABORT_ERR' ||
+    /timed?\s*out|aborted/i.test(message)
+  );
+}
+
+/**
+ * Build a per-attempt AbortSignal using AbortSignal.timeout(...) and combining
+ * with an optional external signal via AbortSignal.any(...) with clean fallback.
+ * @param {number} timeoutMs
+ * @param {AbortSignal} [externalSignal]
+ * @returns {{ signal: AbortSignal, cleanup: () => void }}
+ */
+function createAttemptSignal(timeoutMs, externalSignal) {
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
+  const timeoutSignal =
+    typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(safeTimeoutMs) : null;
+
+  if (timeoutSignal && !externalSignal) {
+    return { signal: timeoutSignal, cleanup: () => {} };
+  }
+
+  if (timeoutSignal && externalSignal && typeof AbortSignal?.any === 'function') {
+    return {
+      signal: AbortSignal.any([externalSignal, timeoutSignal]),
+      cleanup: () => {},
+    };
+  }
+
+  const controller = new AbortController();
+  const onExternalAbort = () =>
+    controller.abort(externalSignal?.reason ?? new DOMException('Request aborted.', 'AbortError'));
+  const onTimeoutAbort = () =>
+    controller.abort(
+      timeoutSignal?.reason ??
+        new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    );
+
+  if (externalSignal?.aborted) {
+    onExternalAbort();
+  } else {
+    externalSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
+  }
+
+  let timeoutId = null;
+  if (timeoutSignal) {
+    if (timeoutSignal.aborted) {
+      onTimeoutAbort();
+    } else {
+      timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+    }
+  } else {
+    timeoutId = setTimeout(onTimeoutAbort, safeTimeoutMs);
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+      externalSignal?.removeEventListener?.('abort', onExternalAbort);
+      timeoutSignal?.removeEventListener?.('abort', onTimeoutAbort);
+    },
+  };
+}
+
 /**
  * Execute `fetch` with per-attempt timeout and exponential backoff retries on
- * 429, 5xx, and network/timeout errors.
+ * 429, 5xx, and network/timeout errors. Timeout/abort errors cap retries to 1
+ * attempt with a short <= 250ms backoff.
  * @param {string} url
  * @param {object} [options]
  * @returns {Promise<Response>}
  */
 async function fetchWithRetry(url, options = {}) {
   const {
+    method = 'GET',
+    body,
     headers = {},
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxRetries = DEFAULT_MAX_RETRIES,
@@ -1247,23 +1582,29 @@ async function fetchWithRetry(url, options = {}) {
     throw new Error('Global fetch is unavailable in this Node runtime.');
   }
 
+  let effectiveMaxRetries = Number.isFinite(maxRetries) && maxRetries >= 0 ? maxRetries : DEFAULT_MAX_RETRIES;
   let lastError = null;
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+  for (let attempt = 0; attempt <= effectiveMaxRetries; attempt++) {
     if (signal?.aborted) {
       throw new Error('Request aborted.');
     }
 
-    const controller = new AbortController();
-    const onExternalAbort = () => controller.abort();
-    signal?.addEventListener?.('abort', onExternalAbort, { once: true });
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const attemptSignal = createAttemptSignal(timeoutMs, signal);
 
     try {
-      const response = await fetchImpl(url, {
+      const fetchInit = {
         headers,
-        signal: controller.signal,
-      });
+        signal: attemptSignal.signal,
+      };
+      if (method && method !== 'GET') {
+        fetchInit.method = method;
+      }
+      if (body !== undefined) {
+        fetchInit.body = body;
+      }
+
+      const response = await fetchImpl(url, fetchInit);
 
       if (response.ok) {
         return response;
@@ -1275,7 +1616,7 @@ async function fetchWithRetry(url, options = {}) {
       }
 
       const isRetryable = response.status === 429 || response.status >= 500;
-      if (!isRetryable || attempt === maxRetries) {
+      if (!isRetryable || attempt >= effectiveMaxRetries) {
         const errorText = await response.text().catch(() => '');
         const err = new Error(
           `HTTP ${response.status} ${response.statusText || ''} for ${url}${errorText ? `: ${errorText.slice(0, 200)}` : ''}`.trim()
@@ -1296,15 +1637,29 @@ async function fetchWithRetry(url, options = {}) {
       if (error?.status && error.status !== 429 && error.status < 500) {
         throw error;
       }
-      if (attempt === maxRetries) {
+
+      const timedOutOrAborted = isTimeoutOrAbortError(error);
+      if (timedOutOrAborted) {
+        effectiveMaxRetries = Math.min(effectiveMaxRetries, MAX_TIMEOUT_RETRIES);
+      }
+
+      if (attempt >= effectiveMaxRetries) {
         throw error;
       }
 
-      const jitter = Math.floor(Math.random() * 150);
-      await sleep(baseBackoffMs * 2 ** attempt + jitter);
+      if (timedOutOrAborted) {
+        const shortJitter = Math.floor(Math.random() * 50);
+        const shortDelayMs = Math.min(
+          MAX_TIMEOUT_BACKOFF_MS,
+          Math.min(baseBackoffMs, 200) + shortJitter
+        );
+        await sleep(shortDelayMs);
+      } else {
+        const jitter = Math.floor(Math.random() * 150);
+        await sleep(baseBackoffMs * 2 ** attempt + jitter);
+      }
     } finally {
-      clearTimeout(timeoutId);
-      signal?.removeEventListener?.('abort', onExternalAbort);
+      attemptSignal.cleanup();
     }
   }
 
@@ -1459,7 +1814,7 @@ export async function fetchOpenversePage({
   page = 1,
   perPage = SOURCE_CONFIGS.openverse.perPage,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  maxRetries = DEFAULT_MAX_RETRIES,
+  maxRetries = SOURCE_CONFIGS.openverse.maxRetries,
   fetchImpl = globalThis.fetch,
   signal,
 } = {}) {
@@ -1491,9 +1846,113 @@ export async function fetchOpenversePage({
   return { items, hasMore };
 }
 
+const ARTIC_COLOR_ADJECTIVES_RE = /\b(turquoise|aqua|mint|teal|cyan|pastel|blue)\b/gi;
+const ARTIC_FIELDS = [
+  'id',
+  'title',
+  'artist_title',
+  'artist_display',
+  'image_id',
+  'thumbnail',
+  'color',
+  'artwork_type_title',
+];
+const ARTIC_FALLBACK_KEYWORDS =
+  'painting print poster ceramic textile sculpture illustration architecture';
+
+/**
+ * Strip color adjectives from a category query so museum artwork titles/metadata match.
+ * @param {string} query
+ * @returns {string}
+ */
+export function stripArticColorAdjectives(query) {
+  return String(query ?? '')
+    .replace(ARTIC_COLOR_ADJECTIVES_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Fetch a single paginated public-domain cyan-teal artwork page from the Art Institute of Chicago API
+ * without an API key. Filters `is_public_domain: true`, `color.h` in `175..190`, `exists: image_id`,
+ * and color-stripped category/subject keywords.
+ * @param {object} [params]
+ * @returns {Promise<{ items: Array<ReturnType<typeof normalizeCandidate>>, hasMore: boolean }>}
+ */
+export async function fetchArticPage({
+  query = 'painting',
+  page = 1,
+  perPage = SOURCE_CONFIGS.artic.perPage,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetries = SOURCE_CONFIGS.artic.maxRetries,
+  fetchImpl = globalThis.fetch,
+  signal,
+} = {}) {
+  const cleanedQuery = stripArticColorAdjectives(query);
+  const subjectQuery = cleanedQuery || ARTIC_FALLBACK_KEYWORDS;
+
+  const requestBody = {
+    page,
+    limit: perPage,
+    fields: ARTIC_FIELDS,
+    query: {
+      bool: {
+        must: [
+          {
+            multi_match: {
+              query: subjectQuery,
+              fields: [
+                'title',
+                'artwork_type_title',
+                'medium_display',
+                'classification_titles',
+                'subject_titles',
+                'term_titles',
+              ],
+            },
+          },
+        ],
+        filter: [
+          { term: { is_public_domain: true } },
+          { exists: { field: 'image_id' } },
+          { range: { 'color.h': { gte: 175, lte: 190 } } },
+        ],
+      },
+    },
+  };
+
+  const response = await fetchWithRetry('https://api.artic.edu/api/v1/artworks/search', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'AIC-User-Agent': PIPELINE_USER_AGENT,
+      'User-Agent': PIPELINE_USER_AGENT,
+    },
+    body: JSON.stringify(requestBody),
+    timeoutMs,
+    maxRetries,
+    fetchImpl,
+    signal,
+  });
+
+  const data = await response.json();
+  const artworks = Array.isArray(data?.data) ? data.data : [];
+  const items = artworks.map(normalizeArticArtwork).filter(Boolean);
+  const currentPage = Number(data?.pagination?.current_page) || page;
+  const totalPages = Number(data?.pagination?.total_pages) || 0;
+  const hasMore =
+    artworks.length > 0 &&
+    (totalPages > 0 ? currentPage < totalPages : artworks.length >= perPage);
+
+  return { items, hasMore };
+}
+
 /**
  * Fetch a single paginated creative media search page from Wikimedia Commons without an API key.
- * @param {object} params
+ * Requests 320px fast preview thumbnails (`iiurlwidth=320`) and derives 1200px full downloads
+ * for images wider than 1200px.
+ * @param {object} [params]
  * @returns {Promise<{ items: Array<ReturnType<typeof normalizeCandidate>>, hasMore: boolean }>}
  */
 export async function fetchWikimediaPage({
@@ -1516,7 +1975,7 @@ export async function fetchWikimediaPage({
   }
   url.searchParams.set('prop', 'imageinfo');
   url.searchParams.set('iiprop', 'url|size|extmetadata|mime');
-  url.searchParams.set('iiurlwidth', '1200');
+  url.searchParams.set('iiurlwidth', '320');
   url.searchParams.set('format', 'json');
 
   const response = await fetchWithRetry(url.toString(), {
@@ -1540,6 +1999,7 @@ export async function fetchWikimediaPage({
 
 const PAGE_FETCHERS = {
   unsplash: fetchUnsplashPage,
+  artic: fetchArticPage,
   openverse: fetchOpenversePage,
   wikimedia: fetchWikimediaPage,
   pexels: fetchPexelsPage,
@@ -1574,7 +2034,7 @@ export async function fetchSourcePage({
   page = 1,
   perPage,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  maxRetries = DEFAULT_MAX_RETRIES,
+  maxRetries,
   fetchImpl = globalThis.fetch,
   signal,
 } = {}) {
@@ -1593,19 +2053,21 @@ export async function fetchSourcePage({
     throw new Error(`Missing ${config.envKey} for source "${sourceName}".`);
   }
 
+  const resolvedMaxRetries = maxRetries ?? config.maxRetries ?? DEFAULT_MAX_RETRIES;
+
   const result = await fetcher({
     apiKey: resolvedApiKey,
     query,
     page,
     perPage: perPage ?? config.perPage,
     timeoutMs,
-    maxRetries,
+    maxRetries: resolvedMaxRetries,
     fetchImpl,
     signal,
   });
 
   const filteredItems = (Array.isArray(result?.items) ? result.items : []).filter(
-    (item) => item && !isBlockedWaterCandidate(item)
+    (item) => item && !isBlockedCandidate(item)
   );
 
   return {
@@ -1659,7 +2121,7 @@ export async function* fetchSourceCandidates(options = {}) {
     queries,
     maxPagesPerQuery = DEFAULT_MAX_PAGES_PER_QUERY,
     timeoutMs = DEFAULT_TIMEOUT_MS,
-    maxRetries = DEFAULT_MAX_RETRIES,
+    maxRetries,
     rateLimitMs = {},
     fetchImpl = globalThis.fetch,
     signal,
@@ -1673,10 +2135,7 @@ export async function* fetchSourceCandidates(options = {}) {
     return;
   }
 
-  const defaultExpandedQueries =
-    Array.isArray(queries) && queries.length > 0
-      ? queries
-      : expandCategoryQueries(CATEGORY_QUERIES).allQueries.map((entry) => entry.query);
+  const customQueries = Array.isArray(queries) && queries.length > 0 ? queries : null;
 
   const activeStates = [];
 
@@ -1693,13 +2152,18 @@ export async function* fetchSourceCandidates(options = {}) {
       continue;
     }
 
+    const sourceQueries =
+      customQueries ??
+      getQueriesForSource(name, CATEGORY_QUERIES).allQueries.map((entry) => entry.query);
+
     activeStates.push({
       name,
       apiKey,
       fetcher: PAGE_FETCHERS[name],
-      queries: defaultExpandedQueries,
+      queries: sourceQueries,
       perPage: config.perPage,
       delayMs: Number.isFinite(rateLimitMs[name]) ? rateLimitMs[name] : config.rateLimitMs,
+      maxRetries: maxRetries ?? config.maxRetries ?? DEFAULT_MAX_RETRIES,
       queryIndex: 0,
       page: 1,
       done: false,
@@ -1739,7 +2203,7 @@ export async function* fetchSourceCandidates(options = {}) {
           page: state.page,
           perPage: state.perPage,
           timeoutMs,
-          maxRetries,
+          maxRetries: state.maxRetries,
           fetchImpl,
           signal,
         });
@@ -1754,7 +2218,7 @@ export async function* fetchSourceCandidates(options = {}) {
       }
 
       for (const candidate of result.items) {
-        if (!candidate?.sourceId || seenIds.has(candidate.sourceId) || isBlockedWaterCandidate(candidate)) {
+        if (!candidate?.sourceId || seenIds.has(candidate.sourceId) || isBlockedCandidate(candidate)) {
           continue;
         }
         seenIds.add(candidate.sourceId);
@@ -1785,12 +2249,14 @@ export async function* fetchSourceCandidates(options = {}) {
 }
 
 /**
- * Download an image from URL into a Node Buffer with timeout and exponential retry backoff.
+ * Download an image from URL into a Node Buffer with timeout, size guard,
+ * blocked-host check, and exponential retry backoff.
  * @param {string} url
  * @param {object} [options]
  * @param {number} [options.timeoutMs]
  * @param {number} [options.maxRetries]
  * @param {number} [options.baseBackoffMs]
+ * @param {number} [options.maxBytes]
  * @param {typeof fetch} [options.fetchImpl]
  * @param {AbortSignal} [options.signal]
  * @returns {Promise<Buffer>}
@@ -1799,6 +2265,15 @@ export async function downloadImageBuffer(url, options = {}) {
   if (!url || typeof url !== 'string') {
     throw new Error('downloadImageBuffer requires a non-empty URL string.');
   }
+
+  if (isBlockedImageHost(url)) {
+    throw new Error(`Blocked image host for URL: ${url}`);
+  }
+
+  const maxBytes =
+    Number.isFinite(options.maxBytes) && options.maxBytes > 0
+      ? options.maxBytes
+      : MAX_IMAGE_BYTES;
 
   const response = await fetchWithRetry(url, {
     headers: { 'User-Agent': PIPELINE_USER_AGENT },
@@ -1809,6 +2284,36 @@ export async function downloadImageBuffer(url, options = {}) {
     signal: options.signal,
   });
 
+  if (response.url && isBlockedImageHost(response.url)) {
+    try {
+      await response.body?.cancel?.();
+    } catch {
+      // Ignore body cancellation errors.
+    }
+    throw new Error(`Blocked image host after redirect for URL: ${response.url}`);
+  }
+
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader != null && contentLengthHeader !== '') {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      try {
+        await response.body?.cancel?.();
+      } catch {
+        // Ignore body cancellation errors after size rejection.
+      }
+      throw new Error(
+        `Image exceeds max size (${contentLength} bytes > ${maxBytes} bytes) for ${url}`
+      );
+    }
+  }
+
   const arrayBuffer = await response.arrayBuffer();
+  if (arrayBuffer.byteLength > maxBytes) {
+    throw new Error(
+      `Image body exceeds max size (${arrayBuffer.byteLength} bytes > ${maxBytes} bytes) for ${url}`
+    );
+  }
+
   return Buffer.from(arrayBuffer);
 }

@@ -11,11 +11,14 @@ import {
 import { transcodeToWebP } from './lib/transcoder.mjs';
 import {
   CATEGORY_QUERIES,
+  DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  DEFAULT_PREVIEW_TIMEOUT_MS,
   DEFAULT_SOURCES,
   SOURCE_CONFIGS,
   downloadImageBuffer,
-  expandCategoryQueries,
   fetchSourcePage,
+  getQueriesForSource,
+  isBlockedImageHost,
   isBlockedWaterCandidate,
 } from './lib/sources.mjs';
 import {
@@ -29,13 +32,17 @@ import {
 } from './lib/datasetStorage.mjs';
 
 const DEFAULT_TARGET = 1000;
+const DEFAULT_BATCH_TIMEOUT_SEC = 300;
+const DEFAULT_MAX_MINUTES = 15;
 const DRY_RUN_DIR = path.resolve('.cache', 'dry-run');
-const STATE_CHECKPOINT_INTERVAL = 10;
+const CHECKPOINT_INTERVAL = 25;
 const MAX_PAGES_PER_QUERY = 5;
-const SOURCE_BATCH_CAP_RATIO = 0.45;
+const SOURCE_BATCH_CAP_RATIO = 0.35;
+const BATCH_CONCURRENCY = 6;
 const NUM_CATEGORIES = Object.keys(CATEGORY_QUERIES).length || 64;
 
 const SOURCE_LICENSES = Object.freeze({
+  artic: 'Art Institute of Chicago',
   openverse: 'Openverse / CC',
   wikimedia: 'Wikimedia Commons',
   unsplash: 'Unsplash License',
@@ -58,14 +65,16 @@ Options:
   --reset                    Delete old state, shards, cards, and manifest (or .cache/dry-run) before harvesting
   --limit=N                  Maximum number of source candidates to inspect (default: unlimited)
   --target=N                 Target number of accepted catalog images (default: ${DEFAULT_TARGET})
-  --sources=LIST             Comma-separated sources: unsplash,openverse,wikimedia (default: ${DEFAULT_SOURCES.join(',')})
+  --batch-timeout=N          Max seconds per source batch (default: ${DEFAULT_BATCH_TIMEOUT_SEC})
+  --max-minutes=N            Max minutes for the entire harvest run (default: ${DEFAULT_MAX_MINUTES})
+  --sources=LIST             Comma-separated sources: unsplash,artic,openverse,wikimedia (default: ${DEFAULT_SOURCES.join(',')})
   --out-dir=PATH             Override output dataset directory (default: DATASET_OUT_DIR or ./dataset-dist)
   --sync-only                Sync local .cache/harvest-state.json with dataset state/harvest-state.json and exit
 
 Examples:
   npm run harvest:dry
-  node scripts/harvest-aqua.mjs --dry-run --reset --limit=45 --sources=unsplash,openverse,wikimedia
-  npm run harvest -- --target=500 --sources=unsplash,openverse,wikimedia
+  node scripts/harvest-aqua.mjs --dry-run --reset --limit=45 --sources=unsplash,artic,openverse,wikimedia
+  npm run harvest -- --target=500 --sources=unsplash,artic,openverse,wikimedia
   npm run harvest:sync-state
 `);
 }
@@ -89,6 +98,24 @@ function parseIntegerFlag(flag, rawValue, minValue = 1) {
 }
 
 /**
+ * Parse a finite numeric CLI option value.
+ * @param {string} flag
+ * @param {string} rawValue
+ * @param {number} minValue
+ * @returns {number}
+ */
+function parseNumberFlag(flag, rawValue, minValue = 0) {
+  if (rawValue === undefined || rawValue === '') {
+    throw new Error(`Missing value for ${flag}.`);
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isFinite(parsed) || parsed < minValue) {
+    throw new Error(`Invalid value "${rawValue}" for ${flag}. Expected a number >= ${minValue}.`);
+  }
+  return parsed;
+}
+
+/**
  * Parse CLI arguments into normalized options.
  * @param {string[]} argv
  * @returns {{
@@ -98,6 +125,8 @@ function parseIntegerFlag(flag, rawValue, minValue = 1) {
  *   syncOnly: boolean,
  *   limit: number,
  *   target: number,
+ *   batchTimeout: number,
+ *   maxMinutes: number,
  *   sources: string[],
  *   outDir: string | undefined,
  * }}
@@ -110,6 +139,8 @@ export function parseArgs(argv = process.argv.slice(2)) {
     syncOnly: false,
     limit: Infinity,
     target: DEFAULT_TARGET,
+    batchTimeout: DEFAULT_BATCH_TIMEOUT_SEC,
+    maxMinutes: DEFAULT_MAX_MINUTES,
     sources: [...DEFAULT_SOURCES],
     outDir: undefined,
   };
@@ -143,6 +174,18 @@ export function parseArgs(argv = process.argv.slice(2)) {
     if (arg === '--target' || arg.startsWith('--target=')) {
       const value = arg.includes('=') ? arg.slice('--target='.length) : argv[++i];
       options.target = parseIntegerFlag('--target', value, 1);
+      continue;
+    }
+
+    if (arg === '--batch-timeout' || arg.startsWith('--batch-timeout=')) {
+      const value = arg.includes('=') ? arg.slice('--batch-timeout='.length) : argv[++i];
+      options.batchTimeout = parseNumberFlag('--batch-timeout', value, 0);
+      continue;
+    }
+
+    if (arg === '--max-minutes' || arg.startsWith('--max-minutes=')) {
+      const value = arg.includes('=') ? arg.slice('--max-minutes='.length) : argv[++i];
+      options.maxMinutes = parseNumberFlag('--max-minutes', value, 0);
       continue;
     }
 
@@ -634,12 +677,27 @@ async function runSyncOnly(dataset) {
 }
 
 /**
- * Evaluate a single candidate (water/sky block, deduplication, Aqua palette, WebP/hotlink),
- * persist assets if accepted, and update shared harvest context.
+ * Evaluate a single candidate (water/sky block, blocked host, deduplication, two-stage preview -> full
+ * download, Aqua palette, WebP/hotlink), persist assets if accepted, and update shared harvest context.
  * @param {object} params
  * @returns {Promise<boolean>} True if accepted and saved.
  */
-async function evaluateAndSaveCandidate({ candidate, category, batchTag, ctx }) {
+export async function evaluateAndSaveCandidate({
+  candidate,
+  category,
+  batchTag,
+  ctx,
+  checkBatchTimeout,
+  sourceCap = Infinity,
+  remainingTarget = Infinity,
+  maxPerClass = Infinity,
+  getBatchSaved = () => 0,
+  onCommitted,
+  downloadImageImpl = ctx?.downloadImageImpl ?? downloadImageBuffer,
+  analyzePaletteImpl = ctx?.analyzePaletteImpl ?? analyzeImagePalette,
+  computeDHashImpl = ctx?.computeDHashImpl ?? computeDHash,
+  transcodeImpl = ctx?.transcodeImpl ?? transcodeToWebP,
+}) {
   const {
     args,
     dataset,
@@ -656,141 +714,264 @@ async function evaluateAndSaveCandidate({ candidate, category, batchTag, ctx }) 
     return false;
   }
 
+  if (
+    isBlockedImageHost(candidate?.downloadUrl) ||
+    isBlockedImageHost(candidate?.sourceUrl) ||
+    isBlockedImageHost(candidate?.previewUrl)
+  ) {
+    stats.colorRejected += 1;
+    return false;
+  }
+
   if (!candidate?.sourceId || seenSourceIds.has(candidate.sourceId)) {
     stats.duplicateRejected += 1;
     return false;
   }
 
-  let imageBuffer;
-  try {
-    imageBuffer = await downloadImageBuffer(candidate.downloadUrl);
-  } catch (error) {
-    stats.downloadErrors += 1;
-    console.warn(`${batchTag} Failed to download ${candidate.sourceId}: ${error.message}`);
+  const isLimitOrTimeoutReached = () =>
+    Boolean(
+      ctx.isInterrupted?.() ||
+        ctx.checkGlobalTimeout?.() ||
+        checkBatchTimeout?.() ||
+        getBatchSaved() >= sourceCap ||
+        stats.saved >= remainingTarget ||
+        (categoryCounts.get(category) || 0) >= maxPerClass,
+    );
+
+  if (isLimitOrTimeoutReached()) {
     return false;
   }
 
-  let palette;
-  let dHash;
+  // Reserve sourceId synchronously before awaiting so concurrent workers never duplicate work.
+  seenSourceIds.add(candidate.sourceId);
+  let keepSourceIdReserved = true;
+
   try {
-    palette = await analyzeImagePalette(imageBuffer);
-    if (!palette.accepted) {
-      stats.colorRejected += 1;
+    const previewUrl =
+      typeof candidate.previewUrl === 'string' ? candidate.previewUrl.trim() : '';
+    const downloadUrl =
+      typeof candidate.downloadUrl === 'string' ? candidate.downloadUrl.trim() : '';
+    const hasDistinctPreview = Boolean(previewUrl && previewUrl !== downloadUrl);
+    const isHotlink = Boolean(candidate.hotlink || candidate.source === 'unsplash');
+    const canUseHotlink = Boolean(isHotlink && candidate.thumbUrl && candidate.fullUrl);
+
+    let analysisBuffer;
+    let fullImageBuffer = null;
+
+    if (hasDistinctPreview) {
+      try {
+        analysisBuffer = await downloadImageImpl(previewUrl, {
+          timeoutMs: DEFAULT_PREVIEW_TIMEOUT_MS,
+        });
+      } catch (error) {
+        stats.downloadErrors += 1;
+        console.warn(`${batchTag} Failed to download preview ${candidate.sourceId}: ${error.message}`);
+        return false;
+      }
+    } else {
+      if (!downloadUrl) {
+        stats.downloadErrors += 1;
+        console.warn(`${batchTag} Missing downloadUrl for ${candidate.sourceId}`);
+        return false;
+      }
+      try {
+        analysisBuffer = await downloadImageImpl(downloadUrl, {
+          timeoutMs: DEFAULT_DOWNLOAD_TIMEOUT_MS,
+        });
+        fullImageBuffer = analysisBuffer;
+      } catch (error) {
+        stats.downloadErrors += 1;
+        console.warn(`${batchTag} Failed to download ${candidate.sourceId}: ${error.message}`);
+        return false;
+      }
+    }
+
+    if (isLimitOrTimeoutReached()) {
+      keepSourceIdReserved = false;
       return false;
     }
 
-    dHash = await computeDHash(imageBuffer);
-    const isDup = seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash));
-    if (isDup) {
+    let palette;
+    let dHash;
+    try {
+      palette = await analyzePaletteImpl(analysisBuffer);
+      if (!palette.accepted) {
+        stats.colorRejected += 1;
+        return false;
+      }
+
+      dHash = await computeDHashImpl(analysisBuffer);
+      const isDup = seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash));
+      if (isDup) {
+        stats.duplicateRejected += 1;
+        return false;
+      }
+    } catch (error) {
+      stats.downloadErrors += 1;
+      console.warn(`${batchTag} Failed to analyze ${candidate.sourceId}: ${error.message}`);
+      return false;
+    }
+
+    if (isLimitOrTimeoutReached()) {
+      keepSourceIdReserved = false;
+      return false;
+    }
+
+    let width = candidate.width || 0;
+    let height = candidate.height || 0;
+    let thumbWidth = 400;
+    let thumbHeight = height && width ? Math.round((400 * height) / width) : 300;
+    let thumbBytes = 0;
+    let fullBytes = 0;
+    let thumbUrl;
+    let fullUrl;
+
+    if (canUseHotlink) {
+      thumbUrl = candidate.thumbUrl;
+      fullUrl = candidate.fullUrl;
+    } else {
+      if (!fullImageBuffer) {
+        if (!downloadUrl) {
+          stats.downloadErrors += 1;
+          console.warn(`${batchTag} Missing downloadUrl for ${candidate.sourceId}`);
+          return false;
+        }
+        try {
+          fullImageBuffer = await downloadImageImpl(downloadUrl, {
+            timeoutMs: DEFAULT_DOWNLOAD_TIMEOUT_MS,
+          });
+        } catch (error) {
+          stats.downloadErrors += 1;
+          console.warn(`${batchTag} Failed to download ${candidate.sourceId}: ${error.message}`);
+          return false;
+        }
+      }
+
+      if (isLimitOrTimeoutReached()) {
+        keepSourceIdReserved = false;
+        return false;
+      }
+
+      let transcoded;
+      try {
+        transcoded = await transcodeImpl(fullImageBuffer);
+      } catch (error) {
+        stats.downloadErrors += 1;
+        console.warn(`${batchTag} Failed to transcode ${candidate.sourceId}: ${error.message}`);
+        return false;
+      }
+
+      if (isLimitOrTimeoutReached()) {
+        keepSourceIdReserved = false;
+        return false;
+      }
+
+      if (seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash))) {
+        stats.duplicateRejected += 1;
+        return false;
+      }
+
+      const { thumb, full, thumbInfo, fullInfo } = transcoded;
+      width = fullInfo.width;
+      height = fullInfo.height;
+      thumbWidth = thumbInfo.width;
+      thumbHeight = thumbInfo.height;
+      thumbBytes = thumbInfo.size;
+      fullBytes = fullInfo.size;
+
+      if (args.dryRun) {
+        const thumbRel = `cards/thumb/${candidate.sourceId}.webp`;
+        const fullRel = `cards/full/${candidate.sourceId}.webp`;
+        await Promise.all([
+          writeFile(path.join(DRY_RUN_DIR, thumbRel), thumb),
+          writeFile(path.join(DRY_RUN_DIR, fullRel), full),
+        ]);
+        thumbUrl = `./${thumbRel}`;
+        fullUrl = `./${fullRel}`;
+      } else {
+        const savedFiles = await dataset.writeCardWebPs(candidate.sourceId, { thumb, full });
+        thumbUrl = savedFiles.thumbUrl;
+        fullUrl = savedFiles.fullUrl;
+      }
+    }
+
+    // Synchronous critical section: re-check caps and dHash right before committing.
+    if (isLimitOrTimeoutReached()) {
+      keepSourceIdReserved = false;
+      return false;
+    }
+
+    if (seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash))) {
       stats.duplicateRejected += 1;
       return false;
     }
-  } catch (error) {
-    stats.downloadErrors += 1;
-    console.warn(`${batchTag} Failed to analyze ${candidate.sourceId}: ${error.message}`);
-    return false;
-  }
 
-  const isHotlink = Boolean(candidate.hotlink || candidate.source === 'unsplash');
-  let width = candidate.width || 0;
-  let height = candidate.height || 0;
-  let thumbWidth = 400;
-  let thumbHeight = height && width ? Math.round((400 * height) / width) : 300;
-  let thumbBytes = 0;
-  let fullBytes = 0;
-  let thumbUrl;
-  let fullUrl;
-
-  if (isHotlink && candidate.thumbUrl && candidate.fullUrl) {
-    thumbUrl = candidate.thumbUrl;
-    fullUrl = candidate.fullUrl;
-    stats.hotlinked += 1;
-  } else {
-    let transcoded;
-    try {
-      transcoded = await transcodeToWebP(imageBuffer);
-    } catch (error) {
-      stats.downloadErrors += 1;
-      console.warn(`${batchTag} Failed to transcode ${candidate.sourceId}: ${error.message}`);
-      return false;
-    }
-
-    const { thumb, full, thumbInfo, fullInfo } = transcoded;
-    width = fullInfo.width;
-    height = fullInfo.height;
-    thumbWidth = thumbInfo.width;
-    thumbHeight = thumbInfo.height;
-    thumbBytes = thumbInfo.size;
-    fullBytes = fullInfo.size;
-
-    if (args.dryRun) {
-      const thumbRel = `cards/thumb/${candidate.sourceId}.webp`;
-      const fullRel = `cards/full/${candidate.sourceId}.webp`;
-      await Promise.all([
-        writeFile(path.join(DRY_RUN_DIR, thumbRel), thumb),
-        writeFile(path.join(DRY_RUN_DIR, fullRel), full),
-      ]);
-      thumbUrl = `./${thumbRel}`;
-      fullUrl = `./${fullRel}`;
-    } else {
-      const savedFiles = await dataset.writeCardWebPs(candidate.sourceId, { thumb, full });
-      thumbUrl = savedFiles.thumbUrl;
-      fullUrl = savedFiles.fullUrl;
-    }
-
-    stats.transcoded += 1;
-    stats.totalBytes += thumbBytes + fullBytes;
-  }
-
-  const record = buildCatalogRecord({
-    candidate,
-    category,
-    palette,
-    dHash,
-    width,
-    height,
-    thumbWidth,
-    thumbHeight,
-    thumbBytes,
-    fullBytes,
-    thumbUrl,
-    fullUrl,
-    paletteIndex: existingCount + acceptedRecords.length,
-    hotlink: isHotlink,
-  });
-
-  seenSourceIds.add(candidate.sourceId);
-  seenDHashes.push(dHash);
-  acceptedRecords.push(record);
-  categoryCounts.set(category, (categoryCounts.get(category) || 0) + 1);
-  stats.saved += 1;
-
-  if (!args.dryRun) {
-    ctx.state = addStateEntry(ctx.state, {
-      ...record,
-      sourceId: candidate.sourceId,
+    const record = buildCatalogRecord({
+      candidate,
+      category,
+      palette,
       dHash,
+      width,
+      height,
+      thumbWidth,
+      thumbHeight,
+      thumbBytes,
+      fullBytes,
+      thumbUrl,
+      fullUrl,
+      paletteIndex: existingCount + acceptedRecords.length,
+      hotlink: canUseHotlink,
     });
-    if (stats.saved % STATE_CHECKPOINT_INTERVAL === 0) {
-      await dataset.saveLocalState(ctx.state);
+
+    seenDHashes.push(dHash);
+    acceptedRecords.push(record);
+    categoryCounts.set(category, (categoryCounts.get(category) || 0) + 1);
+    stats.saved += 1;
+    if (canUseHotlink) {
+      stats.hotlinked += 1;
+    } else {
+      stats.transcoded += 1;
+      stats.totalBytes += thumbBytes + fullBytes;
+    }
+
+    if (!args.dryRun) {
+      ctx.state = addStateEntry(ctx.state, {
+        ...record,
+        sourceId: candidate.sourceId,
+        dHash,
+      });
+    }
+
+    onCommitted?.();
+
+    const shouldCheckpoint =
+      stats.saved % CHECKPOINT_INTERVAL === 0 && typeof ctx.flushCheckpoint === 'function';
+    const currentTotalBytes = stats.totalBytes;
+
+    if (shouldCheckpoint) {
+      await ctx.flushCheckpoint(`every ${CHECKPOINT_INTERVAL}`);
+    }
+
+    const modeTag = canUseHotlink ? 'hotlink' : 'webp';
+    console.log(
+      `${batchTag} + ${candidate.sourceId} [${modeTag}, ${category}, ${palette.mode}] (${palette.dominantHex}, match=${(palette.matchScore * 100).toFixed(0)}%, std=${palette.lumaStdDev.toFixed(1)}, ${formatMegabytes(currentTotalBytes)} MB)`,
+    );
+
+    return true;
+  } finally {
+    if (!keepSourceIdReserved) {
+      seenSourceIds.delete(candidate.sourceId);
     }
   }
-
-  const modeTag = isHotlink ? 'hotlink' : 'webp';
-  console.log(
-    `${batchTag} + ${candidate.sourceId} [${modeTag}, ${category}, ${palette.mode}] (${palette.dominantHex}, match=${(palette.matchScore * 100).toFixed(0)}%, std=${palette.lumaStdDev.toFixed(1)}, ${formatMegabytes(stats.totalBytes)} MB)`,
-  );
-
-  return true;
 }
 
 /**
- * Run a single sequential source batch iterating over shuffled under-filled categories
- * in round-robin passes (1-2 accepted cards per category per pass).
+ * Run a single concurrent source batch using a bounded worker pool over shuffled under-filled
+ * categories in round-robin passes, with serialized API page fetches.
  * @param {object} params
- * @returns {Promise<{ batchFetched: number, batchSaved: number }>}
+ * @returns {Promise<{ batchFetched: number, batchSaved: number, timedOut: boolean }>}
  */
-async function runSourceBatch({
+export async function runSourceBatch({
   sourceName,
   apiKey,
   batchTag,
@@ -799,10 +980,12 @@ async function runSourceBatch({
   remainingTarget,
   maxPerClass,
   ctx,
+  fetchPageImpl = fetchSourcePage,
+  concurrency = BATCH_CONCURRENCY,
 }) {
   const config = SOURCE_CONFIGS[sourceName];
   const delayMs = config?.rateLimitMs ?? 500;
-  const { queriesByCategory } = expandCategoryQueries(CATEGORY_QUERIES);
+  const { queriesByCategory } = getQueriesForSource(sourceName, CATEGORY_QUERIES);
   const categories = Object.keys(queriesByCategory);
 
   const categoryStates = new Map(
@@ -814,11 +997,35 @@ async function runSourceBatch({
         page: 1,
         buffer: [],
         exhausted: queriesByCategory[cat].length === 0,
+        passAccepted: 0,
+        passClaims: 0,
+        fetchedInPass: false,
       },
     ]),
   );
 
+  const batchStartTime = Date.now();
+  const batchTimeoutSec = ctx.args?.batchTimeout ?? DEFAULT_BATCH_TIMEOUT_SEC;
+  let batchTimedOut = false;
+
+  const checkBatchTimeout = () => {
+    if (batchTimedOut) {
+      return true;
+    }
+    if ((Date.now() - batchStartTime) / 1000 >= batchTimeoutSec) {
+      batchTimedOut = true;
+      console.log(
+        `${batchTag} Reached ${batchTimeoutSec}s batch timeout; moving cleanly to next source...`,
+      );
+      return true;
+    }
+    return false;
+  };
+
+  const checkTimeouts = () => Boolean(ctx.checkGlobalTimeout?.()) || checkBatchTimeout();
+
   let batchFetched = 0;
+  let batchInspected = 0;
   let batchSaved = 0;
   let searchRequests = 0;
   let consecutiveEmptySearches = 0;
@@ -833,7 +1040,8 @@ async function runSourceBatch({
     : 128;
 
   const isBatchStopped = () =>
-    ctx.isInterrupted() ||
+    ctx.isInterrupted?.() ||
+    checkTimeouts() ||
     ctx.stats.saved >= remainingTarget ||
     batchSaved >= sourceCap ||
     batchFetched >= batchLimit ||
@@ -845,150 +1053,222 @@ async function runSourceBatch({
     ? Math.max(4, Math.ceil(batchLimit / 4))
     : Infinity;
   const maxAcceptPerCategoryPass = Number.isFinite(batchLimit) && batchLimit <= 30 ? 1 : 2;
+  const workerCount = Math.max(1, concurrency);
 
-  console.log(
-    `${batchTag} Starting sequential batch (cap=${sourceCap}, limit=${Number.isFinite(batchLimit) ? batchLimit : 'none'}, maxPerClass=${maxPerClass})...`,
-  );
+  // Serialize API search page fetches and round-robin queue refills across workers.
+  let searchLockChain = Promise.resolve();
+  const withSearchLock = (fn) => {
+    const next = searchLockChain.then(fn, fn);
+    searchLockChain = next.catch(() => {});
+    return next;
+  };
 
-  while (!isBatchStopped()) {
-    const underfilled = shuffleArray(
-      categories.filter(
-        (cat) =>
-          (ctx.categoryCounts.get(cat) || 0) < maxPerClass &&
-          !categoryStates.get(cat).exhausted,
-      ),
-    );
+  let passCategories = [];
+  let passIndex = 0;
+  let madeProgressInPass = false;
 
-    if (underfilled.length === 0) {
-      break;
-    }
+  const acquireNextCandidate = () =>
+    withSearchLock(async () => {
+      while (!isBatchStopped()) {
+        if (passIndex >= passCategories.length) {
+          if (passCategories.length > 0 && !madeProgressInPass) {
+            return null;
+          }
 
-    let madeProgressInPass = false;
+          passCategories = shuffleArray(
+            categories.filter(
+              (cat) =>
+                (ctx.categoryCounts.get(cat) || 0) < maxPerClass &&
+                !categoryStates.get(cat).exhausted,
+            ),
+          );
 
-    for (const cat of underfilled) {
-      if (isBatchStopped()) {
-        break;
-      }
+          if (passCategories.length === 0) {
+            return null;
+          }
 
-      const catState = categoryStates.get(cat);
-      const currentCatCount = ctx.categoryCounts.get(cat) || 0;
-      const passAcceptCap = Math.min(
-        maxAcceptPerCategoryPass,
-        maxPerClass - currentCatCount,
-        sourceCap - batchSaved,
-        remainingTarget - ctx.stats.saved,
-      );
+          passIndex = 0;
+          madeProgressInPass = false;
+          for (const cat of passCategories) {
+            const st = categoryStates.get(cat);
+            st.passAccepted = 0;
+            st.passClaims = 0;
+            st.fetchedInPass = false;
+          }
+        }
 
-      if (passAcceptCap <= 0) {
-        continue;
-      }
+        const cat = passCategories[passIndex];
+        const catState = categoryStates.get(cat);
+        const currentCatCount = ctx.categoryCounts.get(cat) || 0;
+        const passAcceptCap = Math.min(
+          maxAcceptPerCategoryPass,
+          maxPerClass - currentCatCount,
+          sourceCap - batchSaved,
+          remainingTarget - ctx.stats.saved,
+        );
+        const maxClaimsThisPass = Math.min(maxInspectPerPass, BATCH_CONCURRENCY);
 
-      if (catState.buffer.length === 0) {
-        if (catState.queryIndex >= catState.queries.length) {
-          catState.exhausted = true;
+        if (
+          passAcceptCap <= 0 ||
+          catState.exhausted ||
+          catState.passAccepted >= passAcceptCap ||
+          catState.passClaims >= maxClaimsThisPass ||
+          (catState.buffer.length === 0 && catState.fetchedInPass)
+        ) {
+          passIndex += 1;
           continue;
         }
 
-        if (hasMadeRequest && delayMs > 0) {
-          await sleep(delayMs);
-        }
-
-        const query = catState.queries[catState.queryIndex];
-        hasMadeRequest = true;
-        madeProgressInPass = true;
-        searchRequests += 1;
-
-        let result;
-        try {
-          result = await fetchSourcePage({
-            source: sourceName,
-            apiKey,
-            query,
-            page: catState.page,
-            perPage: config.perPage,
-          });
-        } catch (error) {
-          consecutiveEmptySearches += 1;
-          console.warn(
-            `${batchTag} Query "${query}" (page ${catState.page}) failed: ${error.message}`,
-          );
-          catState.queryIndex += 1;
-          catState.page = 1;
+        if (catState.buffer.length === 0) {
           if (catState.queryIndex >= catState.queries.length) {
             catState.exhausted = true;
+            passIndex += 1;
+            continue;
           }
-          continue;
-        }
 
-        if (result.exhausted) {
-          console.warn(
-            `${batchTag} Rate limit exhausted (X-Ratelimit-Remaining=0); finishing batch cleanly.`,
-          );
-          sourceExhausted = true;
-        }
+          if (ctx.isInterrupted?.() || checkTimeouts()) {
+            return null;
+          }
 
-        if (Array.isArray(result.items) && result.items.length > 0) {
-          consecutiveEmptySearches = 0;
-          catState.buffer.push(...result.items);
-        } else {
-          consecutiveEmptySearches += 1;
-        }
+          if (hasMadeRequest && delayMs > 0) {
+            await sleep(delayMs);
+            if (isBatchStopped()) {
+              return null;
+            }
+          }
 
-        if (result.hasMore && catState.page < MAX_PAGES_PER_QUERY) {
-          catState.page += 1;
-        } else {
-          catState.queryIndex += 1;
-          catState.page = 1;
-          if (catState.queryIndex >= catState.queries.length && catState.buffer.length === 0) {
-            catState.exhausted = true;
+          const query = catState.queries[catState.queryIndex];
+          hasMadeRequest = true;
+          madeProgressInPass = true;
+          catState.fetchedInPass = true;
+          searchRequests += 1;
+
+          let result;
+          try {
+            result = await fetchPageImpl({
+              source: sourceName,
+              apiKey,
+              query,
+              page: catState.page,
+              perPage: config.perPage,
+              ...(config.maxRetries !== undefined ? { maxRetries: config.maxRetries } : {}),
+            });
+          } catch (error) {
+            consecutiveEmptySearches += 1;
+            console.warn(
+              `${batchTag} Query "${query}" (page ${catState.page}) failed: ${error.message}`,
+            );
+            catState.queryIndex += 1;
+            catState.page = 1;
+            if (catState.queryIndex >= catState.queries.length) {
+              catState.exhausted = true;
+            }
+            passIndex += 1;
+            continue;
+          }
+
+          if (result.exhausted) {
+            console.warn(
+              `${batchTag} Rate limit exhausted (X-Ratelimit-Remaining=0); finishing batch cleanly.`,
+            );
+            sourceExhausted = true;
+          }
+
+          if (Array.isArray(result.items) && result.items.length > 0) {
+            consecutiveEmptySearches = 0;
+            catState.buffer.push(...result.items);
+          } else {
+            consecutiveEmptySearches += 1;
+          }
+
+          if (result.hasMore && catState.page < MAX_PAGES_PER_QUERY) {
+            catState.page += 1;
+          } else {
+            catState.queryIndex += 1;
+            catState.page = 1;
+            if (catState.queryIndex >= catState.queries.length && catState.buffer.length === 0) {
+              catState.exhausted = true;
+            }
+          }
+
+          if (catState.buffer.length === 0) {
+            passIndex += 1;
+            continue;
           }
         }
-      }
 
-      let passAccepted = 0;
-      let passInspected = 0;
+        if (isBatchStopped()) {
+          return null;
+        }
 
-      while (
-        catState.buffer.length > 0 &&
-        passAccepted < passAcceptCap &&
-        passInspected < maxInspectPerPass &&
-        !ctx.isInterrupted() &&
-        ctx.stats.saved < remainingTarget &&
-        batchSaved < sourceCap &&
-        batchFetched < batchLimit
-      ) {
         const candidate = catState.buffer.shift();
         madeProgressInPass = true;
-        passInspected += 1;
+        catState.passClaims += 1;
         batchFetched += 1;
         ctx.stats.fetched += 1;
 
-        const accepted = await evaluateAndSaveCandidate({
+        if (catState.buffer.length === 0 && catState.queryIndex >= catState.queries.length) {
+          catState.exhausted = true;
+        }
+
+        return { candidate, category: cat, catState };
+      }
+
+      return null;
+    });
+
+  console.log(
+    `${batchTag} Starting concurrent batch (concurrency=${workerCount}, cap=${sourceCap}, limit=${Number.isFinite(batchLimit) ? batchLimit : 'none'}, timeout=${batchTimeoutSec}s, maxPerClass=${maxPerClass})...`,
+  );
+
+  const runWorker = async () => {
+    while (!isBatchStopped()) {
+      const workItem = await acquireNextCandidate();
+      if (!workItem) {
+        break;
+      }
+
+      const { candidate, category, catState } = workItem;
+      try {
+        await evaluateAndSaveCandidate({
           candidate,
-          category: cat,
+          category,
           batchTag,
           ctx,
+          checkBatchTimeout,
+          sourceCap,
+          remainingTarget,
+          maxPerClass,
+          getBatchSaved: () => batchSaved,
+          onCommitted: () => {
+            batchSaved += 1;
+            catState.passAccepted += 1;
+          },
         });
-        if (accepted) {
-          passAccepted += 1;
-          batchSaved += 1;
+      } finally {
+        batchInspected += 1;
+        if (batchInspected % 15 === 0) {
+          const elapsedSec = ((Date.now() - batchStartTime) / 1000).toFixed(1);
+          console.log(
+            `${batchTag} Heartbeat: inspected=${batchInspected}, accepted=${batchSaved}, elapsed=${elapsedSec}s`,
+          );
         }
       }
-
-      if (catState.buffer.length === 0 && catState.queryIndex >= catState.queries.length) {
-        catState.exhausted = true;
-      }
     }
+  };
 
-    if (!madeProgressInPass) {
-      break;
+  try {
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  } finally {
+    if (typeof ctx.flushCheckpoint === 'function') {
+      await ctx.flushCheckpoint('batch-end');
     }
   }
 
   console.log(
-    `${batchTag} Complete: inspected=${batchFetched}, accepted=${batchSaved}, searches=${searchRequests}.`,
+    `${batchTag} Complete: inspected=${batchFetched}, accepted=${batchSaved}, searches=${searchRequests}, elapsed=${((Date.now() - batchStartTime) / 1000).toFixed(1)}s.`,
   );
-  return { batchFetched, batchSaved };
+  return { batchFetched, batchSaved, timedOut: batchTimedOut };
 }
 
 /**
@@ -1100,6 +1380,27 @@ export async function main(argv = process.argv.slice(2)) {
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
 
+  const runStartTime = Date.now();
+  const maxRunMs = args.maxMinutes * 60 * 1000;
+  let globalTimedOut = false;
+
+  const checkGlobalTimeout = () => {
+    if (globalTimedOut) {
+      return true;
+    }
+    if (Date.now() - runStartTime >= maxRunMs) {
+      globalTimedOut = true;
+      console.log(
+        `[harvest] Reached ${args.maxMinutes}m global time cap; finalizing saved catalog...`,
+      );
+      return true;
+    }
+    return false;
+  };
+
+  let lastFlushedCount = 0;
+  let lastPublishedResult = null;
+
   const remainingTarget = args.dryRun ? args.target : Math.max(0, args.target - existingCount);
   const sourceCap = Math.ceil(args.target * SOURCE_BATCH_CAP_RATIO);
   const maxPerClass = Math.max(2, Math.ceil(args.target / NUM_CATEGORIES));
@@ -1114,11 +1415,61 @@ export async function main(argv = process.argv.slice(2)) {
     categoryCounts,
     acceptedRecords,
     stats,
+    runStartTime,
     isInterrupted: () => interrupted,
+    isGlobalTimedOut: () => globalTimedOut,
+    checkGlobalTimeout,
+    flushCheckpoint: null,
   };
 
+  let checkpointQueue = Promise.resolve();
+  const flushCheckpoint = (reason = 'checkpoint') => {
+    const runFlush = async () => {
+      if (acceptedRecords.length <= lastFlushedCount) {
+        return lastPublishedResult;
+      }
+
+      const targetFlushedCount = acceptedRecords.length;
+      const interleavedAccepted = interleaveRecords([...acceptedRecords]);
+      const stateSnapshot = ctx.state;
+
+      if (args.dryRun) {
+        await writeDryRunOutputs({
+          records: interleavedAccepted,
+          stats: { ...stats },
+          sources: args.sources,
+          missingSources: missingEnvKeys,
+        });
+        lastFlushedCount = targetFlushedCount;
+        lastPublishedResult = { totalRecords: interleavedAccepted.length, shards: [] };
+        console.log(
+          `[harvest] Checkpoint (${reason}): saved ${targetFlushedCount} dry-run record(s) to ${DRY_RUN_DIR}.`,
+        );
+        return lastPublishedResult;
+      }
+
+      const published = await dataset.saveCheckpoint({
+        newRecords: interleavedAccepted,
+        state: stateSnapshot,
+        existingRecords,
+      });
+      lastFlushedCount = targetFlushedCount;
+      lastPublishedResult = published;
+      console.log(
+        `[harvest] Checkpoint (${reason}): flushed ${published?.totalRecords ?? interleavedAccepted.length} total record(s) and harvest state.`,
+      );
+      return published;
+    };
+
+    const queued = checkpointQueue.then(runFlush, runFlush);
+    checkpointQueue = queued.catch(() => {});
+    return queued;
+  };
+
+  ctx.flushCheckpoint = flushCheckpoint;
+
   console.log(
-    `[harvest] Starting ${args.dryRun ? 'dry-run' : 'dataset'} harvest (sources=${args.sources.join(',')}, target=${args.target}, sourceCap=${sourceCap}, maxPerClass=${maxPerClass}, limit=${Number.isFinite(args.limit) ? args.limit : 'none'}${args.dryRun ? '' : `, outDir=${dataset.outDir}`})...`,
+    `[harvest] Starting ${args.dryRun ? 'dry-run' : 'dataset'} harvest (sources=${args.sources.join(',')}, target=${args.target}, sourceCap=${sourceCap}, maxPerClass=${maxPerClass}, limit=${Number.isFinite(args.limit) ? args.limit : 'none'}, batchTimeout=${args.batchTimeout}s, maxMinutes=${args.maxMinutes}m${args.dryRun ? '' : `, outDir=${dataset.outDir}`})...`,
   );
 
   try {
@@ -1126,7 +1477,12 @@ export async function main(argv = process.argv.slice(2)) {
     let remainingLimit = hasFiniteLimit ? args.limit : Infinity;
 
     for (let i = 0; i < args.sources.length; i += 1) {
-      if (interrupted || stats.saved >= remainingTarget || (hasFiniteLimit && remainingLimit <= 0)) {
+      if (
+        interrupted ||
+        checkGlobalTimeout() ||
+        stats.saved >= remainingTarget ||
+        (hasFiniteLimit && remainingLimit <= 0)
+      ) {
         break;
       }
 
@@ -1185,11 +1541,14 @@ export async function main(argv = process.argv.slice(2)) {
       });
       console.log(`[harvest] Wrote dry-run WebPs, manifest.json, and index.html to ${DRY_RUN_DIR}`);
     } else if (interleavedAccepted.length > 0) {
-      const published = await dataset.publishCatalog(interleavedAccepted, { existingRecords });
-      await dataset.saveLocalState(state);
-      await dataset.saveDatasetState(state);
+      const published =
+        acceptedRecords.length > lastFlushedCount
+          ? await flushCheckpoint('final')
+          : lastPublishedResult;
+      const totalRecords = published?.totalRecords ?? existingCount + interleavedAccepted.length;
+      const shardCount = published?.shards?.length ?? Math.ceil(totalRecords / 500);
       console.log(
-        `[harvest] Published ${published.totalRecords} total records across ${published.shards.length} shard(s) in ${published.outDir}.`,
+        `[harvest] Published ${totalRecords} total records across ${shardCount} shard(s) in ${dataset.outDir}.`,
       );
     } else {
       await dataset.saveLocalState(state);
