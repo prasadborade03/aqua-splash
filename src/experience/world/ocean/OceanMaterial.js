@@ -77,6 +77,71 @@ const FRAGMENT_SHADER = /* glsl */ `
 
   ${SEABED_GLSL}
 
+  // Integer-free 2D hash for artifact-free procedural Voronoi caustics and sparkles.
+  vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+  }
+
+  // Smooth animated Voronoi cellular edge web (0 inside cells, 1 along liquid cell borders).
+  float voronoiCaustic(vec2 uv, float time) {
+    vec2 n = floor(uv);
+    vec2 f = fract(uv);
+    float d1 = 8.0;
+    float d2 = 8.0;
+
+    for (int j = -1; j <= 1; j++) {
+      for (int i = -1; i <= 1; i++) {
+        vec2 g = vec2(float(i), float(j));
+        vec2 o = hash22(n + g);
+        vec2 pt = 0.5 + 0.40 * sin(time * 0.55 + 6.2831853 * o);
+        vec2 r = g + pt - f;
+        float d = dot(r, r);
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+        } else if (d < d2) {
+          d2 = d;
+        }
+      }
+    }
+
+    float edge = max(sqrt(d2) - sqrt(d1), 0.0);
+    float web = max(1.0 - smoothstep(0.0, 0.36, edge), 0.0001);
+    return pow(web, 2.35);
+  }
+
+  // Organic twinkling sun micro-sparkles centered on jittered Voronoi points (zero grid lines).
+  float voronoiSparkle(vec2 uv, float time, float viewDist) {
+    vec2 n = floor(uv);
+    vec2 f = fract(uv);
+    float d1 = 8.0;
+    vec2 bestRnd = vec2(0.0);
+
+    for (int j = -1; j <= 1; j++) {
+      for (int i = -1; i <= 1; i++) {
+        vec2 g = vec2(float(i), float(j));
+        vec2 o = hash22(n + g);
+        vec2 pt = 0.5 + 0.41 * sin(time * 1.15 + 6.2831853 * o);
+        vec2 r = g + pt - f;
+        float d = dot(r, r);
+        if (d < d1) {
+          d1 = d;
+          bestRnd = o;
+        }
+      }
+    }
+
+    float dist = sqrt(d1);
+    float radius = mix(0.080, 0.145, clamp(viewDist / 44.0, 0.0, 1.0));
+    float dotMask = smoothstep(radius, radius * 0.14, dist);
+    float sparseGate = step(0.42, fract(bestRnd.x * 17.31 + bestRnd.y * 9.17));
+    float tw = max(0.0, sin(time * (1.85 + bestRnd.y * 2.25) + bestRnd.x * 6.2831853));
+    float twinkle = tw * tw * tw;
+    return dotMask * sparseGate * twinkle;
+  }
+
   void main() {
     // Low-frequency analytic surface ripples for gentle, alias-free water shimmer.
     float rippleA = cos(vWorldPos.x * 0.52 + vWorldPos.z * 0.34 + uTime * 0.85);
@@ -144,25 +209,10 @@ const FRAGMENT_SHADER = /* glsl */ `
 
     float flowRibbon = clamp(ribbonA * 0.85 + ribbonB * 0.45, 0.0, 1.0);
     flowRibbon *= 1.0 - smoothstep(28.0, 72.0, vViewDist);
-    waterColor = mix(waterColor, uRibbonColor, flowRibbon * 0.26);
+    waterColor = mix(waterColor, uRibbonColor, flowRibbon * 0.20);
     waterAlpha = mix(waterAlpha, min(waterAlpha + 0.07, 0.96), flowRibbon * 0.5);
 
-    // Subtle diamond/caustic wave shimmer readable from the 45-degree camera angle.
-    vec2 cUV = vec2(
-      vWorldPos.x * 0.72 + vWorldPos.z * 0.69,
-      vWorldPos.x * -0.69 + vWorldPos.z * 0.72
-    );
-    float cWarp1 = sin(cUV.y * 0.78 + uTime * 0.85) * 0.85;
-    float cWarp2 = cos(cUV.x * 0.82 - uTime * 0.76) * 0.85;
-    float ridge1 = max(0.0, 1.0 - abs(sin(cUV.x * 1.05 + cWarp1 + uTime * 0.68)));
-    float ridge2 = max(0.0, 1.0 - abs(sin(cUV.y * 1.02 + cWarp2 - uTime * 0.62)));
-    float web1 = pow(ridge1, 5.5);
-    float web2 = pow(ridge2, 5.5);
-    float diamondGlint = clamp(web1 * web2 * 2.2 + (web1 + web2) * 0.14, 0.0, 1.0);
-    float shimmerFade = (1.0 - smoothstep(18.0, 52.0, vViewDist)) * mix(1.0, 0.48, deepBlend);
-    waterColor += uSunColor * diamondGlint * shimmerFade * 0.24;
-
-    // Sample world-anchored ship wake field.
+    // Sample world-anchored ship wake field and seamless cellular/noise foam channels.
     vec2 wakeUV = (vWorldPos.xz - uWakeOrigin) / max(uWakeSize, 0.001);
     float insideWake = step(0.01, wakeUV.x) * step(wakeUV.x, 0.99)
                      * step(0.01, wakeUV.y) * step(wakeUV.y, 0.99);
@@ -175,19 +225,39 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec4 detailB = texture2D(uFoamTex, rotatedUV * 0.43 + vec2(0.317, 0.731));
     float patches = texture2D(uFoamTex, foamUV * 0.085).a;
 
+    // Dual-scrolling, domain-warped Voronoi cellular caustics & aqua-mint light webs (zero grid lines).
+    vec2 warpNoise = texture2D(uFoamTex, foamUV * 0.042 + vec2(uTime * 0.012, -uTime * 0.009)).ra;
+    vec2 causticWarp = (warpNoise - 0.5) * 0.95 + normal.xz * 1.35;
+    vec2 cBase = foamUV + causticWarp;
+    vec2 cUV1 = vec2(cBase.x * 0.927 - cBase.y * 0.375, cBase.x * 0.375 + cBase.y * 0.927) * 0.46
+              + vec2(uTime * 0.085, uTime * 0.045);
+    vec2 cUV2 = vec2(cBase.x * 0.629 + cBase.y * 0.777, -cBase.x * 0.777 + cBase.y * 0.629) * 0.71
+              + vec2(-uTime * 0.065, uTime * 0.095);
+
+    float causticA = voronoiCaustic(cUV1, uTime * 0.90);
+    float causticB = voronoiCaustic(cUV2, -uTime * 0.75);
+    float causticNodes = min(causticA, causticB);
+    float causticWeb = clamp(causticA * 0.44 + causticB * 0.38 + causticNodes * 0.88, 0.0, 1.0);
+    float causticDepthFade = mix(1.0, 0.24, smoothstep(2.2, 8.2, opticalDepth));
+    float causticDistFade = 1.0 - smoothstep(18.0, 56.0, vViewDist);
+    float causticMask = causticDepthFade * causticDistFade * mix(0.68, 1.15, diffuse);
+    vec3 causticTint = mix(uShallowCrestColor, uRibbonColor, 0.55);
+    waterColor = mix(waterColor, causticTint, clamp(causticWeb * causticMask * 0.30, 0.0, 0.36));
+    waterColor += uSunColor * causticNodes * causticMask * 0.09;
+
     // Crisp aerated turquoise wake tint before Fresnel/specular glints.
     float aerationMask = smoothstep(0.08, 0.45, wakeSample.a);
     waterColor = mix(waterColor, uAerationColor, aerationMask * 0.34);
 
     // Subtle Schlick Fresnel rim toward sky/horizon aqua.
     float ndotv = clamp(dot(normal, viewDir), 0.0, 1.0);
-    float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 4.0);
+    float fresnel = 0.04 + 0.96 * pow(max(1.0 - ndotv, 0.0001), 4.0);
     waterColor = mix(waterColor, uRimColor, fresnel * 0.30);
 
-    // Gentle stylized sun specular glint.
+    // Gentle stylized sun specular highlight.
     vec3 halfVec = normalize(lightDir + viewDir);
     float ndoth = max(dot(normal, halfVec), 0.0);
-    float specular = pow(ndoth, 64.0) * 0.24 + smoothstep(0.970, 0.994, ndoth) * 0.14;
+    float specular = pow(max(ndoth, 0.0001), 42.0) * 0.20 + smoothstep(0.968, 0.992, ndoth) * 0.16;
     waterColor += uSunColor * specular * (1.0 - clamp(wakeSample.b, 0.0, 1.0) * 0.35);
 
     // Sharpened stylized graphic hull collar & V-wake foam bands (crisp white, not muddy gray).
@@ -198,27 +268,61 @@ const FRAGMENT_SHADER = /* glsl */ `
     float secondaryWakeFoam = smoothstep(0.10, 0.16, wakeSignal) * (1.0 - primaryWakeFoam) * outerLacePattern;
     float wakeFoam = clamp(primaryWakeFoam * 0.95 + secondaryWakeFoam * 0.78, 0.0, 1.0);
 
-    // Soft white shoreline & submerged reef-crest foam rings (depth < ~1.35m and Starter Island shoal).
-    float crestProximity = smoothstep(1.38, 1.12, verticalDepth);
-    float ringDelta = (verticalDepth - 1.24) / 0.13;
-    float crestEdgeRing = exp(-(ringDelta * ringDelta));
-    float surfWave = smoothstep(0.35, 0.85, sin(verticalDepth * 16.0 - uTime * 1.45 + patches * 3.2) * 0.5 + 0.5);
-    float reefBreakup = smoothstep(0.32, 0.64, patches * 0.52 + detailA.g * 0.30 + detailB.r * 0.18);
-    float reefRingFoam = (crestEdgeRing * 0.85 + crestProximity * surfWave * 0.45) * reefBreakup;
+    // Crisp, layered, Voronoi-eroded stylized shoreline & shallow reef-shelf foam.
+    float cellWeb = clamp(detailA.g * 0.56 + detailB.g * 0.44, 0.0, 1.0);
+    float cellErosion = mix(patches, cellWeb, 0.62);
 
-    float dIsland = length(vWorldPos.xz - uIslandShore.xy);
-    float shoreOffset = (patches - 0.5) * 0.34 + sin(uTime * 1.35 - dIsland * 2.6) * 0.12;
-    float shoreDist = abs((dIsland + shoreOffset) - (uIslandShore.z + 0.32));
-    float islandShoreRing = smoothstep(0.62, 0.12, shoreDist) * smoothstep(2.55, 2.95, dIsland);
-    float outerShoreDist = abs((dIsland + shoreOffset * 0.8) - (uIslandShore.z + 1.05));
-    float islandOuterRing = smoothstep(0.45, 0.10, outerShoreDist) * smoothstep(0.42, 0.72, detailA.g * 0.6 + patches * 0.4) * 0.65;
-    float shoreFoam = clamp(max(reefRingFoam * 0.72, max(islandShoreRing * 0.82, islandOuterRing)), 0.0, 0.90);
+    vec2 toIsland = vWorldPos.xz - uIslandShore.xy;
+    float dIsland = length(toIsland);
+    float shoreAngle = atan(toIsland.y, toIsland.x);
+    float shoreWarp = (patches - 0.5) * 0.36
+                    + (detailA.r - 0.5) * 0.16
+                    + sin(shoreAngle * 5.0 + uTime * 0.40) * 0.06
+                    + cos(shoreAngle * 3.0 - uTime * 0.30) * 0.05;
+    float shoreRel = (dIsland + shoreWarp) - uIslandShore.z;
+
+    float tideBreath = sin(uTime * 1.35 + shoreAngle * 2.0) * 0.07;
+    float innerBand = 1.0 - smoothstep(0.05, 0.44, abs(shoreRel - (0.14 + tideBreath)));
+    float innerMask = smoothstep(-0.32, -0.02, shoreRel);
+    float innerSignal = innerBand * innerMask + (cellErosion - 0.42) * 0.38 * innerMask;
+    float innerFoam = smoothstep(0.46, 0.54, innerSignal) * innerMask;
+
+    float surfZone = smoothstep(-0.08, 0.18, shoreRel) * (1.0 - smoothstep(0.55, 1.85, shoreRel));
+    float inwardSurf = max(sin(shoreRel * 7.8 + uTime * 1.70 + patches * 2.4) * 0.5 + 0.5, 0.0001);
+    float surfSignal = surfZone * pow(inwardSurf, 1.35) * 0.95 + (cellErosion - 0.46) * 0.52 * surfZone;
+    float islandSurfFoam = smoothstep(0.50, 0.58, surfSignal) * surfZone;
+
+    float reefAreaMask = smoothstep(3.8, 5.8, dIsland);
+    float shallowEnvelope = smoothstep(1.42, 1.06, verticalDepth);
+    float reefEdgeBand = 1.0 - smoothstep(0.02, 0.22, abs(verticalDepth - 1.18 + (patches - 0.5) * 0.12));
+    float reefPulse = sin(verticalDepth * 15.5 + uTime * 1.45 + patches * 3.0) * 0.5 + 0.5;
+    float reefSignal = (reefEdgeBand * 0.78 + shallowEnvelope * reefPulse * 0.56) * reefAreaMask
+                     + (cellErosion - 0.45) * 0.48 * shallowEnvelope * reefAreaMask;
+    float reefFoam = smoothstep(0.52, 0.60, reefSignal) * smoothstep(1.50, 1.28, verticalDepth) * reefAreaMask;
+
+    float islandFoam = max(innerFoam, islandSurfFoam * 0.92);
+    float shoreFoam = clamp(max(islandFoam, reefFoam * 0.90), 0.0, 1.0);
 
     // Composite crisp graphic white foam with high opacity over translucent water.
     float totalFoam = clamp(max(wakeFoam, shoreFoam), 0.0, 1.0);
-    vec3 litFoam = uFoamColor * mix(0.95, 1.04, diffuse);
+    vec3 litFoam = uFoamColor * mix(0.96, 1.04, diffuse);
     waterColor = mix(waterColor, litFoam, totalFoam);
-    waterAlpha = mix(waterAlpha, 0.96, totalFoam);
+    waterAlpha = mix(waterAlpha, 0.97, totalFoam);
+
+    // Organic twinkling sun sparkles across sunlit wave crests (alias-free distance fade).
+    vec2 spUV1 = vec2(foamUV.x * 0.836 - foamUV.y * 0.548, foamUV.x * 0.548 + foamUV.y * 0.836) * 1.32
+               + vec2(uTime * 0.06, -uTime * 0.04) + normal.xz * 0.65;
+    vec2 spUV2 = vec2(foamUV.x * 0.629 + foamUV.y * 0.777, -foamUV.x * 0.777 + foamUV.y * 0.629) * 1.88
+               + vec2(-uTime * 0.05, uTime * 0.07) - normal.xz * 0.55;
+    float sparkleA = voronoiSparkle(spUV1, uTime, vViewDist);
+    float sparkleB = voronoiSparkle(spUV2, uTime * 1.12 + 3.1, vViewDist);
+    float crestBias = mix(0.28, 1.0, smoothstep(-0.25, 0.75, hNorm));
+    float sunFace = smoothstep(0.48, 0.92, ndoth) * smoothstep(0.05, 0.75, diffuse);
+    float sparkleDistFade = 1.0 - smoothstep(14.0, 44.0, vViewDist);
+    float sparkleFoamMask = 1.0 - clamp(totalFoam * 1.2 + wakeSample.b * 0.8, 0.0, 1.0);
+    float sunGlitter = clamp(sparkleA + sparkleB * 0.75, 0.0, 1.0)
+                     * crestBias * sunFace * sparkleDistFade * sparkleFoamMask;
+    waterColor += uSunColor * sunGlitter * 0.72;
 
     // Seamless horizon fog blend matching Experience scene fog.
     float fogFactor = smoothstep(uFogNear, uFogFar, vViewDist);
