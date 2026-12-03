@@ -22,7 +22,7 @@ export const QUERY_MODIFIERS = [
   'painting',
 ];
 
-export const CATEGORY_QUERIES = {
+const CREATIVE_CATEGORY_QUERIES = {
   'oil-watercolor-paintings': [
     'turquoise oil painting',
     'aqua watercolor painting',
@@ -42,6 +42,36 @@ export const CATEGORY_QUERIES = {
     'pastel blue lithograph',
     'turquoise etching print',
     'mint botanical print',
+  ],
+  '3d-renders': [
+    'pastel cyan 3d render',
+    'aqua geometric 3d art',
+    'mint surreal 3d sculpture',
+    'teal isometric 3d room',
+    'cyan abstract 3d shapes',
+    'turquoise glossy 3d',
+    'aqua low poly 3d',
+    'mint blender 3d art',
+  ],
+  'digital-illustrations': [
+    'turquoise digital illustration',
+    'aqua minimal poster art',
+    'mint vector landscape',
+    'teal flat illustration',
+    'cyan editorial art',
+    'pastel blue concept art',
+    'turquoise character design',
+    'mint storybook illustration',
+  ],
+  'anime-game-art': [
+    'teal anime background art',
+    'cyan pixel art scene',
+    'aqua retro game sprite',
+    'turquoise fantasy environment',
+    'mint indie game art',
+    'cyan cyberpunk anime',
+    'pastel blue visual novel',
+    'turquoise isometric game',
   ],
   'street-murals': [
     'turquoise graffiti mural',
@@ -63,115 +93,15 @@ export const CATEGORY_QUERIES = {
     'turquoise tile mural',
     'mint kaleidoscopic glass',
   ],
-  'sculptures-statues': [
-    'turquoise ceramic mask',
-    'mint modern bust sculpture',
-    'aqua classical statue pop',
-    'teal wooden totem',
-    'cyan 3d printed bust',
-    'pastel blue relief art',
-    'turquoise bronze sculpture',
-    'mint minimalist sculpture',
-  ],
-  'musical-instruments': [
-    'turquoise electric guitar',
-    'mint upright piano',
-    'aqua drum kit studio',
-    'teal ukulele minimal',
-    'cyan trumpet brass',
-    'pastel blue violin',
-    'turquoise accordion',
-    'mint bass guitar',
-  ],
-  'music-vinyl-audio': [
-    'turquoise vinyl record',
-    'mint cassette tape',
-    'aqua album cover art',
-    'teal jukebox retro',
-    'cyan guitar pedals',
-    'pastel blue studio headphones',
-    'turquoise synthesizer',
-    'mint turntable',
-  ],
-  'concerts-stage-music': [
-    'cyan stage lighting concert',
-    'turquoise dj booth',
-    'aqua live music spotlight',
-    'teal orchestra stage',
-    'mint festival stage lights',
-    'cyan microphone stage',
-    'pastel blue opera house',
-    'turquoise music studio',
-  ],
-  'dance-theater-ballet': [
-    'aqua ballet costume',
-    'turquoise theater stage',
-    'mint contemporary dance',
-    'teal ballerina studio',
-    'cyan stage curtain',
-    'pastel blue theatrical mask',
-    'turquoise dance shoes',
-    'mint choreography studio',
-  ],
-  'cinema-film-art': [
-    'teal cinema projector',
-    'turquoise retro movie theater',
-    'aqua film reel vintage',
-    'mint clapperboard',
-    'cyan cinematic neon frame',
-    'pastel blue drive in theater',
-    'turquoise film camera',
-    'mint storyboard art',
-  ],
-  'calligraphy-manuscripts': [
-    'turquoise calligraphy art',
-    'mint illuminated manuscript',
-    'aqua vintage map',
-    'teal antique globe',
-    'cyan postage stamp collection',
-    'pastel blue typography art',
-    'turquoise handwritten letter',
-    'mint bookbinding',
-  ],
-  'books-stationery': [
-    'turquoise book cover minimal',
-    'mint fountain pen notebook',
-    'aqua pastel stationery',
-    'teal art magazine',
-    'cyan typewriter paper',
-    'pastel blue sketchbook',
-    'turquoise pencil flatlay',
-    'mint library shelves',
-  ],
-  'digital-illustrations': [
-    'turquoise digital illustration',
-    'aqua minimal poster art',
-    'mint vector landscape',
-    'teal flat illustration',
-    'cyan editorial art',
-    'pastel blue concept art',
-    'turquoise character design',
-    'mint storybook illustration',
-  ],
-  '3d-renders': [
-    'pastel cyan 3d render',
-    'aqua geometric 3d art',
-    'mint surreal 3d sculpture',
-    'teal isometric 3d room',
-    'cyan abstract 3d shapes',
-    'turquoise glossy 3d',
-    'aqua low poly 3d',
-    'mint blender 3d art',
-  ],
-  'anime-game-art': [
-    'teal anime background art',
-    'cyan pixel art scene',
-    'aqua retro game sprite',
-    'turquoise fantasy environment',
-    'mint indie game art',
-    'cyan cyberpunk anime',
-    'pastel blue visual novel',
-    'turquoise isometric game',
+  'neon-night': [
+    'cyan neon sign night',
+    'turquoise neon light',
+    'aqua cyberpunk alley',
+    'teal neon reflection',
+    'mint diner sign',
+    'cyan glowing geometry',
+    'pastel blue night window',
+    'turquoise laser light',
   ],
   'surreal-collage': [
     'turquoise surreal collage',
@@ -203,445 +133,55 @@ export const CATEGORY_QUERIES = {
     'turquoise travel poster',
     'mint minimalist poster',
   ],
-  'vintage-cars': [
-    'turquoise vintage car',
-    'mint classic car',
-    'aqua sports car',
-    'teal retro van',
-    'cyan convertible car',
-    'pastel blue muscle car',
-    'turquoise beetle car',
-    'mint coupe street',
+  'cinema-film-art': [
+    'teal cinema projector',
+    'turquoise retro movie theater',
+    'aqua film reel vintage',
+    'mint clapperboard',
+    'cyan cinematic neon frame',
+    'pastel blue drive in theater',
+    'turquoise film camera',
+    'mint storyboard art',
   ],
-  'bicycles-scooters': [
-    'mint vintage bicycle',
-    'turquoise vespa scooter',
-    'aqua fixed gear bike',
-    'teal classic motorcycle',
-    'cyan moped street',
-    'pastel blue cruiser bike',
-    'turquoise bmx',
-    'mint cafe racer',
+  'dance-theater-ballet': [
+    'aqua ballet costume',
+    'turquoise theater stage',
+    'mint contemporary dance',
+    'teal ballerina studio',
+    'cyan stage curtain',
+    'pastel blue theatrical mask',
+    'turquoise dance shoes',
+    'mint choreography studio',
   ],
-  'trains-aviation': [
-    'turquoise vintage train',
-    'mint retro tram',
-    'aqua small airplane',
-    'teal hot air balloon',
-    'cyan helicopter',
-    'pastel blue locomotive',
-    'turquoise subway car',
-    'mint cable car',
+  'concerts-stage-music': [
+    'cyan stage lighting concert',
+    'turquoise dj booth',
+    'aqua live music spotlight',
+    'teal orchestra stage',
+    'mint festival stage lights',
+    'cyan microphone stage',
+    'pastel blue opera house',
+    'turquoise music studio',
   ],
-  birds: [
-    'kingfisher bird',
-    'turquoise parrot',
-    'blue jay bird',
-    'teal hummingbird',
-    'cyan peacock feathers',
-    'turquoise macaw',
-    'mint budgerigar',
-    'aqua bee eater bird',
+  'music-vinyl-audio': [
+    'turquoise vinyl record',
+    'mint cassette tape',
+    'aqua album cover art',
+    'teal jukebox retro',
+    'cyan guitar pedals',
+    'pastel blue studio headphones',
+    'turquoise synthesizer',
+    'mint turntable',
   ],
-  'insects-reptiles': [
-    'blue morpho butterfly',
-    'turquoise chameleon',
-    'teal dragonfly macro',
-    'cyan beetle insect',
-    'aqua tree frog',
-    'turquoise gecko',
-    'mint praying mantis',
-    'pastel blue moth',
-  ],
-  'aquatic-creatures': [
-    'turquoise jellyfish',
-    'aqua seahorse',
-    'teal octopus art',
-    'cyan koi fish',
-    'mint starfish macro',
-    'turquoise betta fish',
-    'aqua axolotl',
-    'pastel cyan turtle',
-  ],
-  'sneakers-footwear': [
-    'turquoise sneaker studio',
-    'mint running shoe',
-    'aqua high top sneaker',
-    'teal suede boot',
-    'cyan skate shoe',
-    'pastel blue heels',
-    'turquoise sandals minimal',
-    'mint athletic shoe',
-  ],
-  'streetwear-fashion': [
-    'mint streetwear jacket',
-    'turquoise vintage coat',
-    'aqua hoodie minimal',
-    'teal pleated skirt',
-    'cyan silk scarf',
-    'pastel blue suit editorial',
-    'turquoise knit sweater',
-    'mint denim jacket',
-  ],
-  'bags-luggage': [
-    'aqua leather handbag',
-    'turquoise backpack minimal',
-    'mint vintage suitcase',
-    'teal tote bag studio',
-    'cyan crossbody bag',
-    'pastel blue trunk',
-    'turquoise clutch',
-    'mint duffel bag',
-  ],
-  'eyewear-watches': [
-    'teal sunglasses fashion',
-    'turquoise dial watch',
-    'aqua retro eyewear',
-    'mint chronograph watch',
-    'cyan aviator glasses',
-    'pastel blue pocket watch',
-    'turquoise smart watch',
-    'mint optical frames',
-  ],
-  'jewelry-gemstones': [
-    'turquoise gemstone ring',
-    'aqua crystal mineral',
-    'teal pendant necklace',
-    'cyan raw aquamarine',
-    'mint enamel earrings',
-    'turquoise bead bracelet',
-    'aqua opal stone',
-    'pastel blue brooch',
-  ],
-  'cosmetics-perfume': [
-    'turquoise perfume bottle',
-    'mint skincare jar minimal',
-    'aqua nail polish bottle',
-    'teal cosmetic flatlay',
-    'cyan glass dropper',
-    'pastel blue lipstick',
-    'turquoise soap bar',
-    'mint vanity mirror',
-  ],
-  'drinks-cocktails': [
-    'aqua cocktail glass',
-    'turquoise soda can minimal',
-    'mint iced matcha',
-    'teal sparkling drink',
-    'cyan glass bottle',
-    'pastel blue smoothie',
-    'turquoise tonic drink',
-    'mint milkshake retro',
-  ],
-  'desserts-bakery': [
-    'mint macaron pastel',
-    'turquoise ice cream cone',
-    'aqua frosted cake',
-    'teal glazed donut',
-    'cyan cupcake minimal',
-    'pastel blue gelato',
-    'turquoise candy sweets',
-    'mint tart pastry',
-  ],
-  'fruits-culinary': [
-    'teal ceramic plate food',
-    'aqua bowl breakfast',
-    'mint porcelain teacup',
-    'turquoise espresso machine',
-    'cyan kitchenware',
-    'pastel blue teapot',
-    'turquoise bento box',
-    'mint cutlery flatlay',
-  ],
-  'retro-tech': [
-    'turquoise vintage radio',
-    'mint retro typewriter',
-    'aqua gameboy console',
-    'teal vinyl record player',
-    'cyan rotary telephone',
-    'pastel blue cassette player',
-    'turquoise crt monitor',
-    'mint vintage computer',
-  ],
-  'cameras-optics': [
-    'teal vintage camera',
-    'turquoise polaroid camera',
-    'mint film camera studio',
-    'aqua cinema lens',
-    'cyan binoculars',
-    'pastel blue rangefinder',
-    'turquoise projector',
-    'mint telescope',
-  ],
-  'doors-windows': [
-    'turquoise painted door',
-    'mint wooden shutters',
-    'aqua arched window',
-    'teal Moroccan doorway',
-    'cyan industrial window',
-    'pastel blue balcony',
-    'turquoise courtyard gate',
-    'mint stained glass door',
-  ],
-  'facades-architecture': [
-    'mint pastel building facade',
-    'turquoise brutalist architecture',
-    'aqua geometric building',
-    'teal art deco facade',
-    'cyan minimalist concrete',
-    'pastel blue museum exterior',
-    'turquoise lighthouse',
-    'mint modern pavilion',
-  ],
-  'stairs-corridors': [
-    'aqua geometric staircase',
-    'turquoise spiral stairs',
-    'mint minimalist hallway',
-    'teal subway station tiles',
-    'cyan tunnel perspective',
-    'pastel blue colonnade',
-    'turquoise atrium',
-    'mint escalator minimal',
-  ],
-  'tiles-patterns': [
-    'teal zellige tiles',
-    'turquoise ceramic mosaic',
-    'mint terrazzo texture',
-    'aqua geometric tilework',
-    'cyan Moroccan pattern',
-    'pastel blue brick wall',
-    'turquoise subway tile',
-    'mint painted wood',
-  ],
-  'furniture-chairs': [
-    'turquoise velvet chair',
-    'mint mid century armchair',
-    'aqua minimalist stool',
-    'teal vintage sofa',
-    'cyan designer lounge chair',
-    'pastel blue bench',
-    'turquoise folding chair',
-    'mint cafe table',
-  ],
-  'interiors-rooms': [
-    'mint minimalist room',
-    'turquoise kitchen aesthetic',
-    'aqua retro living room',
-    'teal studio apartment',
-    'cyan boutique hotel',
-    'pastel blue bathroom tiles',
-    'turquoise reading nook',
-    'mint sunroom',
-  ],
-  'lamps-lighting': [
-    'aqua mid century lamp',
-    'turquoise pendant light',
-    'mint desk lamp minimal',
-    'teal glass chandelier',
-    'cyan neon tube light',
-    'pastel blue lantern',
-    'turquoise mushroom lamp',
-    'mint floor lamp',
-  ],
-  'ceramics-pottery': [
-    'aqua pottery bowl',
-    'turquoise ceramic vase',
-    'mint handmade stoneware',
-    'teal porcelain pitcher',
-    'cyan glaze ceramic',
-    'pastel blue planter',
-    'turquoise amphora',
-    'mint clay sculpture',
-  ],
-  'blown-glass': [
-    'turquoise blown glass vase',
-    'aqua glass refraction art',
-    'mint Murano glass',
-    'teal translucent glass',
-    'cyan prism light',
-    'pastel blue glass sphere',
-    'turquoise bottle collection',
-    'mint glass sculpture',
-  ],
-  'succulents-cacti': [
-    'blue succulent echeveria',
-    'mint agave plant macro',
-    'turquoise cactus pot',
-    'teal aloe leaves',
-    'cyan desert plant',
-    'pastel blue sempervivum',
-    'turquoise haworthia',
-    'mint botanical macro',
-  ],
-  'foliage-flowers': [
-    'turquoise eucalyptus leaves',
-    'teal fern botanical',
-    'aqua monstera leaf',
-    'mint hydrangea flower',
-    'cyan thistle blossom',
-    'pastel blue lotus',
-    'turquoise palm frond',
-    'mint dried flowers',
-  ],
-  'neon-night': [
-    'cyan neon sign night',
-    'turquoise neon light',
-    'aqua cyberpunk alley',
-    'teal neon reflection',
-    'mint diner sign',
-    'cyan glowing geometry',
-    'pastel blue night window',
-    'turquoise laser light',
-  ],
-  'toys-miniatures': [
-    'turquoise toy car miniature',
-    'mint plastic figurine',
-    'aqua retro toy robot',
-    'teal vinyl art toy',
-    'cyan building blocks',
-    'pastel blue dollhouse',
-    'turquoise model train',
-    'mint wind up toy',
-  ],
-  'board-games-chess': [
-    'turquoise chess pieces',
-    'mint dice tabletop',
-    'aqua playing cards',
-    'teal dominoes minimal',
-    'cyan board game tokens',
-    'pastel blue backgammon',
-    'turquoise mahjong tiles',
-    'mint arcade buttons',
-  ],
-  'space-scifi': [
-    'cyan nebula space art',
-    'turquoise sci fi helmet',
-    'aqua planet illustration',
-    'teal futuristic corridor',
-    'mint astronaut art',
-    'cyan spaceship concept',
-    'pastel blue moon crater',
-    'turquoise observatory',
-  ],
-  'robots-mechs': [
-    'turquoise retro robot',
-    'mint mech illustration',
-    'aqua android sculpture',
-    'teal cybernetic art',
-    'cyan toy mecha',
-    'pastel blue drone',
-    'turquoise robotic arm',
-    'mint sci fi bot',
-  ],
-  'sports-skate': [
-    'aqua skateboard minimal',
-    'turquoise tennis court',
-    'mint basketball hoop',
-    'teal surfboard studio',
-    'cyan boxing gloves',
-    'pastel blue roller skates',
-    'turquoise ping pong',
-    'mint golf ball minimal',
-  ],
-  'umbrellas-rain': [
-    'turquoise umbrella street',
-    'mint rain boots',
-    'aqua translucent umbrella',
-    'teal rainy window',
-    'cyan parasol minimal',
-    'pastel blue raincoat',
-    'turquoise umbrella pattern',
-    'mint puddle reflection',
-  ],
-  'textiles-weaving': [
-    'turquoise silk fabric',
-    'mint knitted wool texture',
-    'aqua linen folds',
-    'teal velvet drapery',
-    'cyan woven tapestry',
-    'pastel blue embroidery',
-    'turquoise quilt pattern',
-    'mint yarn skeins',
-  ],
-  'paper-origami': [
-    'turquoise origami crane',
-    'mint paper sculpture',
-    'aqua kirigami art',
-    'teal folded paper',
-    'cyan paper airplane',
-    'pastel blue cardboard art',
-    'turquoise quilling',
-    'mint paper diorama',
-  ],
-  'clocks-horology': [
-    'turquoise wall clock minimal',
-    'mint vintage alarm clock',
-    'aqua hourglass sand',
-    'teal station clock',
-    'cyan metronome',
-    'pastel blue timer',
-    'turquoise sundial',
-    'mint mechanical gears',
-  ],
-  'tools-hardware': [
-    'turquoise vintage toolbox',
-    'mint painted wrench',
-    'aqua industrial valve',
-    'teal retro fan',
-    'cyan sewing machine vintage',
-    'pastel blue scale',
-    'turquoise padlock',
-    'mint compass navigation',
-  ],
-  'packaging-objects': [
-    'turquoise tin box vintage',
-    'mint minimalist packaging',
-    'aqua glass jar',
-    'teal matchbox art',
-    'cyan enamel mug',
-    'pastel blue thermos',
-    'turquoise watering can',
-    'mint mailbox',
-  ],
-  'balloons-festive': [
-    'turquoise hot air balloon',
-    'mint pastel balloons',
-    'aqua paper lantern',
-    'teal confetti minimal',
-    'cyan kite flying',
-    'pastel blue pinwheel',
-    'turquoise ribbon',
-    'mint bunting flags',
-  ],
-  'science-lab': [
-    'aqua chemistry flask',
-    'turquoise laboratory glass',
-    'mint microscope vintage',
-    'teal petri dish art',
-    'cyan crystal lattice',
-    'pastel blue test tubes',
-    'turquoise molecular model',
-    'mint prism optics',
-  ],
-  'iconography-symbols': [
-    'turquoise minimal icon',
-    'aqua geometric emblem',
-    'mint badge design',
-    'teal crest illustration',
-    'cyan app icon 3d',
-    'pastel blue stamp',
-    'turquoise neon symbol',
-    'mint pixel icon',
-  ],
-  'maritime-objects': [
-    'turquoise anchor minimal',
-    'mint vintage compass',
-    'aqua wooden oar studio',
-    'teal lighthouse model',
-    'cyan signal flag',
-    'pastel blue buoy studio',
-    'turquoise ship wheel',
-    'mint telescope brass',
+  'calligraphy-manuscripts': [
+    'turquoise calligraphy art',
+    'mint illuminated manuscript',
+    'aqua vintage map',
+    'teal antique globe',
+    'cyan postage stamp collection',
+    'pastel blue typography art',
+    'turquoise handwritten letter',
+    'mint bookbinding',
   ],
   'pottery-kintsugi': [
     'turquoise kintsugi bowl',
@@ -665,6 +205,110 @@ export const CATEGORY_QUERIES = {
   ],
 };
 
+const WATER_SKY_EXCLUDED_SLUGS = new Set([
+  'ocean',
+  'sea',
+  'wave',
+  'waves',
+  'beach',
+  'lagoon',
+  'water',
+  'cloud',
+  'clouds',
+  'horizon',
+  'river',
+  'lake',
+  'pond',
+]);
+
+const RAW_CONCRETE_CLASSES = [
+  'flower', 'nature', 'model', 'car', 'bottle', 'glasses', 'painting', 'mountain', 'chair',
+  'lamp', 'book', 'clock', 'mirror', 'guitar', 'camera', 'window', 'bridge', 'forest', 'lantern',
+  'pillow', 'castle', 'bicycle', 'feather', 'compass', 'candle', 'marble', 'statue', 'desert',
+  'umbrella', 'notebook', 'keyboard', 'anchor', 'balloon', 'sunset', 'violin', 'love', 'art',
+  'body', 'comb', 'dress', 'bag', 'shirt', 'leg', 'cake', 'pen', 'bike', 'mango', 'cap',
+  'mobile', 'game', 'nut', 'fly', 'bus', 'star', 'button', 'eyes', 'cartoon', 'anime', 'movie',
+  'popular', 'actor', 'human', 'hollywood', 'bollywood', 'india', 'america', 'planet', 'monkey',
+  'screen', 'joy', 'fire', 'lotus', 'sign', 'cat', 'dog', 'elephant', 'fish', 'goat', 'hen',
+  'icecream', 'ice', 'joker', 'language', 'lion', 'london', 'money', 'master', 'gta', 'nope',
+  'nine', 'nest', 'night', 'ox', 'queen', 'rat', 'comic', 'tv', 'tiger', 'tape', 'title', 'van',
+  'yoga', 'hack', 'wallpaper', 'photo', 'image', 'video', 'wall', 'cover', 'sticker', 'ad',
+  'wraper', 'product', 'bix', 'cone', 'spear', 'hexagone', 'height', 'healingpebble', 'trophy',
+  'blanket', 'telescope', 'island', 'ribbon', 'diamond', 'wallet', 'volcano', 'backpack',
+  'hammer', 'curtain', 'waterfall', 'pencil', 'cactus', 'helmet', 'suitcase', 'glacier', 'spoon',
+  'garden', 'magnet', 'rocket', 'shadow', 'kettle', 'canyon', 'bracelet', 'ladder', 'snowflake',
+  'ticket', 'fountain', 'carpet', 'basket', 'whistle', 'meadow', 'sculpture', 'thunder',
+  'necklace', 'trolley', 'journal', 'fortress', 'lighthouse', 'canvas', 'scissors', 'harbour',
+  'perfume', 'meteor', 'envelope', 'bamboo', 'cushion', 'rainbow', 'sandcastle', 'balcony',
+  'chandelier', 'butterfly', 'submarine', 'apron', 'microscope', 'hammock', 'pendulum', 'orchid',
+  'terrarium', 'sailboat', 'tapestry', 'typewriter', 'origami', 'pavilion', 'sapphire',
+  'carousel', 'avalanche', 'binoculars', 'cathedral', 'dragonfly', 'escalator', 'fireplace',
+  'gondola', 'hourglass', 'inkwell', 'kaleidoscope', 'labyrinth', 'magnolia', 'observatory',
+  'parachute', 'silhouette', 'trampoline', 'vineyard', 'windmill', 'xylophone', 'yacht',
+  'zeppelin', 'acorn', 'blueprint', 'cobblestone', 'dandelion', 'emerald', 'firefly',
+  'greenhouse', 'hazelnut', 'icicle', 'jasmine', 'keyhole', 'monolith', 'nightingale', 'oasis',
+  'porcelain', 'quartz', 'rosemary', 'sundial', 'turntable', 'unicorn', 'velvet', 'yarrow',
+  'albatross', 'bonsai', 'chameleon', 'driftwood', 'eclipse', 'flamingo', 'gargoyle',
+  'hedgehog', 'iguana', 'jellyfish', 'kingfisher', 'lavender', 'moonstone', 'nautilus',
+  'obsidian', 'pelican', 'quiver', 'redwood', 'seahorse', 'tangerine', 'wisteria', 'zinnia',
+  'beehive', 'cinnamon', 'domino', 'espresso', 'gazebo', 'horseshoe', 'igloo', 'jukebox',
+  'kayak', 'locket', 'mosaic', 'noodle', 'olive', 'pineapple', 'quilt', 'raccoon', 'scarecrow',
+  'teapot', 'ukulele', 'vanilla', 'walnut', 'apple', 'table', 'shoe', 'hat', 'tree', 'sun',
+  'moon', 'door', 'key', 'cup', 'plate', 'fork', 'knife', 'bread', 'milk', 'road', 'train',
+  'boat', 'plane', 'bird', 'horse', 'leaf', 'grass', 'stone', 'sand', 'snow', 'rain', 'wind',
+  'coat', 'sock', 'ring', 'watch', 'box', 'coin', 'paper', 'desk', 'bed', 'sofa', 'rug',
+  'towel', 'soap', 'brush', 'toothbrush', 'phone', 'radio', 'battery', 'wire', 'plug', 'wheel',
+  'tire', 'engine', 'bell', 'drum', 'horn', 'flute', 'ball', 'bat', 'net', 'goal', 'card',
+  'dice', 'toy', 'doll', 'kite', 'swing', 'slide', 'park', 'bench', 'gate', 'fence', 'roof',
+  'floor', 'stairs', 'room', 'kitchen', 'oven', 'stove', 'fridge', 'sink', 'pot', 'pan',
+  'bowl', 'jar', 'can', 'lid', 'straw', 'napkin', 'sugar', 'salt', 'pepper', 'butter',
+  'cheese', 'egg', 'rice', 'soup', 'salad', 'cookie', 'candy', 'honey', 'jam', 'tea', 'coffee',
+  'juice', 'lemon', 'orange', 'banana', 'grape', 'peach', 'pear', 'cherry', 'berry', 'melon',
+  'tomato', 'potato', 'carrot', 'onion', 'garlic', 'corn', 'bean', 'pea', 'root', 'seed',
+  'branch', 'bush', 'vine', 'rose', 'tulip', 'lily', 'daisy', 'shell', 'crab', 'whale',
+  'shark', 'dolphin', 'frog', 'turtle', 'snake', 'lizard', 'bear', 'wolf', 'fox', 'deer',
+  'rabbit', 'mouse', 'squirrel', 'giraffe', 'zebra', 'cow', 'pig', 'sheep', 'chicken', 'duck',
+  'goose', 'owl', 'eagle', 'hawk', 'crow', 'swan', 'pigeon', 'bee', 'ant', 'spider', 'worm',
+  'snail', 'map', 'flag', 'stamp', 'letter', 'chalk', 'glue', 'string', 'rope', 'chain',
+];
+
+const SLUG_NOUN_OVERRIDES = {
+  icecream: 'ice cream',
+  healingpebble: 'healing pebble',
+};
+
+/**
+ * Convert a category slug into a clean human noun and build 9 Aqua Splash query variants.
+ * @param {string} slug
+ * @returns {string[]}
+ */
+function buildConcreteClassQueries(slug) {
+  const noun = SLUG_NOUN_OVERRIDES[slug] || slug.replace(/[-_]+/g, ' ').trim();
+  return [
+    `turquoise ${noun}`,
+    `aqua ${noun}`,
+    `mint ${noun}`,
+    `cyan ${noun}`,
+    `teal ${noun}`,
+    `pastel blue ${noun}`,
+    `${noun} turquoise aesthetic`,
+    `${noun} aqua illustration`,
+    `${noun} cyan minimal`,
+  ];
+}
+
+export const CATEGORY_QUERIES = (() => {
+  const merged = { ...CREATIVE_CATEGORY_QUERIES };
+  for (const rawSlug of RAW_CONCRETE_CLASSES) {
+    const slug = String(rawSlug).trim().toLowerCase().replace(/\s+/g, '-');
+    if (!slug || WATER_SKY_EXCLUDED_SLUGS.has(slug) || merged[slug]) {
+      continue;
+    }
+    merged[slug] = buildConcreteClassQueries(slug);
+  }
+  return merged;
+})();
+
 export const CURATED_QUERIES = Object.values(CATEGORY_QUERIES).flat();
 
 export const BLOCKED_WATER_TERMS =
@@ -672,19 +316,13 @@ export const BLOCKED_WATER_TERMS =
 
 export const BLOCKED_IMAGE_HOSTS = ['geograph.org.uk'];
 
-export const DEFAULT_SOURCES = ['unsplash', 'artic', 'openverse', 'wikimedia'];
+export const DEFAULT_SOURCES = ['openverse', 'wikimedia', 'met', 'nasa', 'unsplash'];
 
 export const SOURCE_CONFIGS = {
   unsplash: {
     envKey: 'UNSPLASH_ACCESS_KEY',
     perPage: 30,
     rateLimitMs: 750,
-  },
-  artic: {
-    envKey: null,
-    perPage: 30,
-    rateLimitMs: 300,
-    maxRetries: 2,
   },
   openverse: {
     envKey: null,
@@ -696,6 +334,18 @@ export const SOURCE_CONFIGS = {
     envKey: null,
     perPage: 30,
     rateLimitMs: 600,
+  },
+  met: {
+    envKey: null,
+    perPage: 10,
+    rateLimitMs: 250,
+    maxRetries: 1,
+  },
+  nasa: {
+    envKey: null,
+    perPage: 25,
+    rateLimitMs: 250,
+    maxRetries: 1,
   },
   pexels: {
     envKey: 'PEXELS_API_KEY',
@@ -763,15 +413,76 @@ export function simplifyToTwoWordQuery(query) {
   return `${firstWord} ${words[words.length - 1]}`;
 }
 
+const FALLBACK_COLOR_TERMS = ['turquoise', 'cyan', 'teal', 'pastel blue'];
+const COLOR_AND_STYLE_WORDS_RE =
+  /\b(turquoise|aqua|mint|teal|cyan|pastel|blue|pale|minimal|minimalist|aesthetic|vintage|retro|studio|art|design|painting|illustration|macro|style)\b/gi;
+
+/**
+ * Generate broader fallback queries (`<noun> turquoise`, `<noun> cyan`, `<noun> teal`,
+ * `<noun> pastel blue`) for a category when its primary queries run dry.
+ * @param {string} category
+ * @param {string[]} [keywords]
+ * @returns {string[]}
+ */
+export function generateFallbackQueriesForCategory(category, keywords = []) {
+  const nouns = new Set();
+
+  const categoryParts = String(category || '')
+    .split(/[-_\s]+/)
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length >= 3);
+  for (const part of categoryParts) {
+    const cleaned = part.replace(COLOR_AND_STYLE_WORDS_RE, '').trim();
+    if (cleaned.length >= 3) {
+      nouns.add(cleaned);
+    }
+  }
+
+  for (const rawKeyword of keywords) {
+    const stripped = String(rawKeyword ?? '')
+      .replace(COLOR_AND_STYLE_WORDS_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    if (!stripped) {
+      continue;
+    }
+    const words = stripped.split(' ').filter((w) => w.length >= 3);
+    if (words.length > 0) {
+      nouns.add(words[words.length - 1]);
+      if (words.length >= 2) {
+        nouns.add(words.slice(-2).join(' '));
+      }
+    }
+  }
+
+  const fallbacks = [];
+  const seen = new Set();
+  for (const noun of nouns) {
+    for (const color of FALLBACK_COLOR_TERMS) {
+      const q = `${noun} ${color}`;
+      const key = q.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        fallbacks.push(q);
+      }
+    }
+  }
+
+  return fallbacks;
+}
+
 /**
  * Expand category base keywords with rotating modifiers, deduplicated and shuffled.
  * Accepts either a category map (`Record<string, string[]>`) or a flat `string[]`.
  * When `options.prioritizeTwoWord` is true (or `options.source` is `wikimedia`/`openverse`),
- * crisp 2-word queries are prioritized ahead of 3-word base and modifier-expanded queries.
+ * crisp 2-word queries are prioritized ahead of 3-word base and modifier-expanded queries,
+ * followed by broader `<noun> <color>` fallback queries so under-filled classes never stall.
  * @param {Record<string, string[]> | string[]} [categoryQueries]
  * @param {{ prioritizeTwoWord?: boolean, source?: string }} [options]
  * @returns {{
  *   queriesByCategory: Record<string, string[]>,
+ *   fallbackQueriesByCategory: Record<string, string[]>,
  *   allQueries: Array<{ category: string, query: string }>,
  *   totalUniqueCount: number,
  * }}
@@ -791,15 +502,18 @@ export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES, option
 
   const seenGlobal = new Set();
   const queriesByCategory = {};
+  const fallbackQueriesByCategory = {};
   const allTwoWordEntries = [];
   const allBaseEntries = [];
   const allModifiedEntries = [];
+  const allFallbackEntries = [];
 
   for (const [category, rawKeywords] of Object.entries(categoryMap)) {
     const keywords = Array.isArray(rawKeywords) ? rawKeywords : [];
     const twoWordQueries = [];
     const baseQueries = [];
     const modifiedQueries = [];
+    const fallbackQueries = [];
 
     if (prioritizeTwoWord) {
       for (const rawKeyword of keywords) {
@@ -822,8 +536,9 @@ export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES, option
         continue;
       }
 
+      const baseLower = base.toLowerCase();
       for (const modifier of QUERY_MODIFIERS) {
-        if (modifier && new RegExp(`\\b${modifier}\\b`, 'i').test(base)) {
+        if (modifier && baseLower.includes(modifier)) {
           continue;
         }
         const query = modifier ? `${base} ${modifier}` : base;
@@ -840,13 +555,27 @@ export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES, option
       }
     }
 
+    const rawFallbacks = generateFallbackQueriesForCategory(category, keywords);
+    for (const fb of rawFallbacks) {
+      const normalizedKey = fb.toLowerCase();
+      if (seenGlobal.has(normalizedKey)) {
+        continue;
+      }
+      seenGlobal.add(normalizedKey);
+      fallbackQueries.push(fb);
+    }
+
     const shuffledTwoWord = shuffleArray(twoWordQueries);
     const shuffledBase = shuffleArray(baseQueries);
     const shuffledModified = shuffleArray(modifiedQueries);
+    const shuffledFallbacks = shuffleArray(fallbackQueries);
+
+    fallbackQueriesByCategory[category] = shuffledFallbacks;
     queriesByCategory[category] = [
       ...shuffledTwoWord,
       ...shuffledBase,
       ...shuffledModified,
+      ...shuffledFallbacks,
     ];
 
     for (const query of shuffledTwoWord) {
@@ -858,27 +587,35 @@ export function expandCategoryQueries(categoryQueries = CATEGORY_QUERIES, option
     for (const query of shuffledModified) {
       allModifiedEntries.push({ category, query });
     }
+    for (const query of shuffledFallbacks) {
+      allFallbackEntries.push({ category, query });
+    }
   }
 
   const allQueries = [
     ...shuffleArray(allTwoWordEntries),
     ...shuffleArray(allBaseEntries),
     ...shuffleArray(allModifiedEntries),
+    ...shuffleArray(allFallbackEntries),
   ];
 
   return {
     queriesByCategory,
+    fallbackQueriesByCategory,
     allQueries,
     totalUniqueCount: allQueries.length,
   };
 }
 
-const ARTIC_PRIORITY_SUBJECT_RE =
-  /\b(painting|print|poster|ceramic|textile|sculpture|illustration|architecture|glass|pottery|portrait|landscape|vase|bowl|lamp|map|globe|chair|botanical|flower|bird|mask|book|paper)\b/i;
+const MET_PRIORITY_SUBJECT_RE =
+  /\b(painting|print|poster|ceramic|textile|sculpture|illustration|architecture|glass|pottery|portrait|landscape|vase|bowl|lamp|map|globe|chair|botanical|flower|bird|mask|book|paper|jewelry|metalwork|enamel)\b/i;
+
+const NASA_CATEGORY_RE =
+  /(planet|star|moon|sun|earth|space|galaxy|cosmos|orbit|astronomy|telescope|rocket|satellite|astronaut|nebula|aurora|meteor|comet|observatory|glacier|ice|volcano|desert|mountain|snow|compass|map|globe|prism|crystal|radar|wing|plane|jet|helicopter|night|storm|lightning)/i;
 
 /**
- * Return source-tailored expanded queries (prioritizing 2-word queries for Wikimedia/Openverse
- * and museum-subject base keywords for Art Institute of Chicago).
+ * Return source-tailored expanded queries (prioritizing 2-word queries for Wikimedia/Openverse,
+ * museum-subject keywords for The Met Open Access, and astronomy/Earth/science classes for NASA).
  * @param {string} sourceName
  * @param {Record<string, string[]> | string[]} [categoryQueries]
  * @returns {ReturnType<typeof expandCategoryQueries>}
@@ -889,7 +626,25 @@ export function getQueriesForSource(sourceName, categoryQueries = CATEGORY_QUERI
     return expandCategoryQueries(categoryQueries, { prioritizeTwoWord: true });
   }
 
-  if (normalizedSource !== 'artic') {
+  if (normalizedSource === 'nasa') {
+    const categoryMap = Array.isArray(categoryQueries)
+      ? { default: categoryQueries }
+      : categoryQueries && typeof categoryQueries === 'object'
+        ? categoryQueries
+        : {};
+    const filtered = {};
+    for (const [category, rawKeywords] of Object.entries(categoryMap)) {
+      if (NASA_CATEGORY_RE.test(category)) {
+        filtered[category] = rawKeywords;
+      }
+    }
+    return expandCategoryQueries(
+      Object.keys(filtered).length > 0 ? filtered : categoryMap,
+      { prioritizeTwoWord: true }
+    );
+  }
+
+  if (normalizedSource !== 'met') {
     return expandCategoryQueries(categoryQueries);
   }
 
@@ -905,7 +660,7 @@ export function getQueriesForSource(sourceName, categoryQueries = CATEGORY_QUERI
     const prioritized = [];
     const rest = [];
     for (const kw of keywords) {
-      if (ARTIC_PRIORITY_SUBJECT_RE.test(String(kw ?? ''))) {
+      if (MET_PRIORITY_SUBJECT_RE.test(String(kw ?? ''))) {
         prioritized.push(kw);
       } else {
         rest.push(kw);
@@ -1302,46 +1057,146 @@ export function normalizeOpenverseImage(item) {
 }
 
 /**
- * Normalize an Art Institute of Chicago public-domain artwork record.
- * Builds IIIF preview (400px) and download (1000px) URLs from `artwork.image_id`.
- * @param {object} artwork
+ * Force an HTTP image URL to HTTPS when applicable.
+ * @param {string | undefined | null} rawUrl
+ * @returns {string}
+ */
+function ensureHttpsUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  return trimmed.replace(/^http:\/\//i, 'https://');
+}
+
+/**
+ * Normalize a Metropolitan Museum of Art Open Access object record.
+ * Uses `primaryImageSmall` for fast preview analysis and `primaryImage` for WebP transcoding.
+ * @param {object} obj
  * @returns {ReturnType<typeof normalizeCandidate> | null}
  */
-export function normalizeArticArtwork(artwork) {
-  if (!artwork || artwork.id == null || !artwork.image_id) {
+export function normalizeMetObject(obj) {
+  if (!obj || obj.objectID == null) {
     return null;
   }
 
-  const imageId = String(artwork.image_id).trim();
-  if (!imageId) {
+  if (obj.isPublicDomain === false) {
     return null;
   }
 
-  const width = Number(artwork.thumbnail?.width) || 0;
-  const height = Number(artwork.thumbnail?.height) || 0;
-  if (
-    (width > 0 && width < MIN_CREATIVE_DIMENSION) ||
-    (height > 0 && height < MIN_CREATIVE_DIMENSION)
-  ) {
+  const primaryImage = ensureHttpsUrl(obj.primaryImage);
+  const primaryImageSmall = ensureHttpsUrl(obj.primaryImageSmall);
+  const downloadUrl = primaryImage || primaryImageSmall;
+  const previewUrl = primaryImageSmall || primaryImage;
+
+  if (!downloadUrl || !previewUrl) {
     return null;
   }
 
-  const encodedImageId = encodeURIComponent(imageId);
-  const previewUrl = `https://www.artic.edu/iiif/2/${encodedImageId}/full/400,/0/default.jpg`;
-  const downloadUrl = `https://www.artic.edu/iiif/2/${encodedImageId}/full/1000,/0/default.jpg`;
-  const sourceUrl = `https://www.artic.edu/artworks/${encodeURIComponent(String(artwork.id).trim())}`;
+  const objectId = String(obj.objectID).trim();
+  const sourceUrl =
+    ensureHttpsUrl(obj.objectURL) ||
+    `https://www.metmuseum.org/art/collection/search/${encodeURIComponent(objectId)}`;
 
-  const title = stripHtml(artwork.title) || 'Aqua Splash';
+  const title = stripHtml(obj.title) || stripHtml(obj.objectName) || 'Aqua Splash';
   const author =
-    stripHtml(artwork.artist_title) ||
-    stripHtml(artwork.artist_display) ||
-    'Art Institute of Chicago';
-  const description = stripHtml(artwork.thumbnail?.alt_text || artwork.artist_display || '');
-  const artworkType = stripHtml(artwork.artwork_type_title);
+    stripHtml(obj.artistDisplayName) ||
+    stripHtml(obj.culture) ||
+    stripHtml(obj.department) ||
+    'The Metropolitan Museum of Art';
+  const description = [obj.medium, obj.classification, obj.culture, obj.period]
+    .map(stripHtml)
+    .filter(Boolean)
+    .join(' · ');
+  const tags = [obj.classification, obj.objectName, obj.department]
+    .map(stripHtml)
+    .filter(Boolean);
 
   const candidate = normalizeCandidate({
-    sourceId: `artic-${sanitizeSourceIdPart(artwork.id)}`,
-    source: 'artic',
+    sourceId: `met-${sanitizeSourceIdPart(objectId)}`,
+    source: 'met',
+    previewUrl,
+    downloadUrl,
+    width: 0,
+    height: 0,
+    author,
+    sourceUrl,
+    title,
+    description,
+    tags: tags.length > 0 ? tags : undefined,
+  });
+
+  return isBlockedCandidate(candidate) ? null : candidate;
+}
+
+/**
+ * Normalize a NASA Image and Video Library search item.
+ * Extracts `~thumb.jpg` / `preview` link for fast analysis and medium/large/canonical asset URL
+ * for full WebP transcoding.
+ * @param {object} item
+ * @returns {ReturnType<typeof normalizeCandidate> | null}
+ */
+export function normalizeNasaItem(item) {
+  const meta = Array.isArray(item?.data) ? item.data[0] : null;
+  const links = Array.isArray(item?.links) ? item.links : [];
+  if (!meta || !meta.nasa_id || links.length === 0) {
+    return null;
+  }
+
+  if (meta.media_type && String(meta.media_type).toLowerCase() !== 'image') {
+    return null;
+  }
+
+  const imageLinks = links.filter(
+    (link) =>
+      link &&
+      typeof link.href === 'string' &&
+      link.href.trim() &&
+      (!link.render || link.render === 'image') &&
+      !/\.json(?:$|\?)/i.test(link.href)
+  );
+
+  if (imageLinks.length === 0) {
+    return null;
+  }
+
+  const previewLink =
+    imageLinks.find((link) => link.rel === 'preview') ||
+    imageLinks.find((link) => /~thumb\./i.test(link.href)) ||
+    imageLinks[0];
+
+  const downloadLink =
+    imageLinks.find((link) => /~large\./i.test(link.href)) ||
+    imageLinks.find((link) => /~medium\./i.test(link.href)) ||
+    imageLinks.find((link) => link.rel === 'canonical') ||
+    imageLinks.find((link) => link.rel === 'alternate') ||
+    previewLink;
+
+  const previewUrl = ensureHttpsUrl(previewLink?.href);
+  const downloadUrl = ensureHttpsUrl(downloadLink?.href);
+  if (!downloadUrl || !previewUrl) {
+    return null;
+  }
+
+  const width = Number(downloadLink?.width) || Number(previewLink?.width) || 0;
+  const height = Number(downloadLink?.height) || Number(previewLink?.height) || 0;
+  if (width > 0 && height > 0 && Math.max(width, height) < MIN_CREATIVE_DIMENSION) {
+    return null;
+  }
+
+  const nasaId = String(meta.nasa_id).trim();
+  const sourceUrl = `https://images.nasa.gov/details/${encodeURIComponent(nasaId)}`;
+  const title = stripHtml(meta.title) || 'Aqua Splash';
+  const author =
+    stripHtml(meta.secondary_creator) ||
+    stripHtml(meta.photographer) ||
+    stripHtml(meta.center) ||
+    'NASA';
+  const description = stripHtml(meta.description_508 || meta.description || '');
+
+  const candidate = normalizeCandidate({
+    sourceId: `nasa-${sanitizeSourceIdPart(nasaId)}`,
+    source: 'nasa',
     previewUrl,
     downloadUrl,
     width,
@@ -1350,7 +1205,7 @@ export function normalizeArticArtwork(artwork) {
     sourceUrl,
     title,
     description,
-    tags: artworkType ? [artworkType] : undefined,
+    tags: Array.isArray(meta.keywords) ? meta.keywords : undefined,
   });
 
   return isBlockedCandidate(candidate) ? null : candidate;
@@ -1846,90 +1701,37 @@ export async function fetchOpenversePage({
   return { items, hasMore };
 }
 
-const ARTIC_COLOR_ADJECTIVES_RE = /\b(turquoise|aqua|mint|teal|cyan|pastel|blue)\b/gi;
-const ARTIC_FIELDS = [
-  'id',
-  'title',
-  'artist_title',
-  'artist_display',
-  'image_id',
-  'thumbnail',
-  'color',
-  'artwork_type_title',
-];
-const ARTIC_FALLBACK_KEYWORDS =
-  'painting print poster ceramic textile sculpture illustration architecture';
+const MET_OBJECT_TIMEOUT_MS = 6000;
+const MET_OBJECT_CONCURRENCY = 4;
 
 /**
- * Strip color adjectives from a category query so museum artwork titles/metadata match.
- * @param {string} query
- * @returns {string}
- */
-export function stripArticColorAdjectives(query) {
-  return String(query ?? '')
-    .replace(ARTIC_COLOR_ADJECTIVES_RE, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * Fetch a single paginated public-domain cyan-teal artwork page from the Art Institute of Chicago API
- * without an API key. Filters `is_public_domain: true`, `color.h` in `175..190`, `exists: image_id`,
- * and color-stripped category/subject keywords.
+ * Fetch a single paginated search page from The Metropolitan Museum of Art Open Access API
+ * without an API key, resolving object details (`primaryImageSmall` / `primaryImage`) with a
+ * 6000ms per-object timeout.
  * @param {object} [params]
  * @returns {Promise<{ items: Array<ReturnType<typeof normalizeCandidate>>, hasMore: boolean }>}
  */
-export async function fetchArticPage({
-  query = 'painting',
+export async function fetchMetPage({
+  query = 'turquoise ceramic',
   page = 1,
-  perPage = SOURCE_CONFIGS.artic.perPage,
+  perPage = SOURCE_CONFIGS.met.perPage,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  maxRetries = SOURCE_CONFIGS.artic.maxRetries,
+  maxRetries = SOURCE_CONFIGS.met.maxRetries,
   fetchImpl = globalThis.fetch,
   signal,
 } = {}) {
-  const cleanedQuery = stripArticColorAdjectives(query);
-  const subjectQuery = cleanedQuery || ARTIC_FALLBACK_KEYWORDS;
+  const offset = Math.max(0, (page - 1) * perPage);
+  const url = new URL('https://collectionapi.metmuseum.org/public/collection/v1.1/search');
+  url.searchParams.set('hasImages', 'true');
+  url.searchParams.set('q', query);
+  url.searchParams.set('offset', String(offset));
+  url.searchParams.set('limit', String(perPage));
 
-  const requestBody = {
-    page,
-    limit: perPage,
-    fields: ARTIC_FIELDS,
-    query: {
-      bool: {
-        must: [
-          {
-            multi_match: {
-              query: subjectQuery,
-              fields: [
-                'title',
-                'artwork_type_title',
-                'medium_display',
-                'classification_titles',
-                'subject_titles',
-                'term_titles',
-              ],
-            },
-          },
-        ],
-        filter: [
-          { term: { is_public_domain: true } },
-          { exists: { field: 'image_id' } },
-          { range: { 'color.h': { gte: 175, lte: 190 } } },
-        ],
-      },
-    },
-  };
-
-  const response = await fetchWithRetry('https://api.artic.edu/api/v1/artworks/search', {
-    method: 'POST',
+  const response = await fetchWithRetry(url.toString(), {
     headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'AIC-User-Agent': PIPELINE_USER_AGENT,
       'User-Agent': PIPELINE_USER_AGENT,
+      Accept: 'application/json',
     },
-    body: JSON.stringify(requestBody),
     timeoutMs,
     maxRetries,
     fetchImpl,
@@ -1937,13 +1739,102 @@ export async function fetchArticPage({
   });
 
   const data = await response.json();
-  const artworks = Array.isArray(data?.data) ? data.data : [];
-  const items = artworks.map(normalizeArticArtwork).filter(Boolean);
-  const currentPage = Number(data?.pagination?.current_page) || page;
-  const totalPages = Number(data?.pagination?.total_pages) || 0;
+  const objectIDs = Array.isArray(data?.objectIDs) ? data.objectIDs.slice(0, perPage) : [];
+  if (objectIDs.length === 0) {
+    return { items: [], hasMore: false };
+  }
+
+  const items = [];
+  let fatalUpstreamError = null;
+  let objectFailures = 0;
+
+  for (let i = 0; i < objectIDs.length; i += MET_OBJECT_CONCURRENCY) {
+    if (signal?.aborted) {
+      break;
+    }
+    const chunk = objectIDs.slice(i, i + MET_OBJECT_CONCURRENCY);
+    const settled = await Promise.allSettled(
+      chunk.map(async (objectID) => {
+        const objUrl = `https://collectionapi.metmuseum.org/public/collection/v1/objects/${encodeURIComponent(String(objectID))}`;
+        const objRes = await fetchWithRetry(objUrl, {
+          headers: {
+            'User-Agent': PIPELINE_USER_AGENT,
+            Accept: 'application/json',
+          },
+          timeoutMs: MET_OBJECT_TIMEOUT_MS,
+          maxRetries: 0,
+          fetchImpl,
+          signal,
+        });
+        return objRes.json();
+      })
+    );
+
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        const normalized = normalizeMetObject(outcome.value);
+        if (normalized) {
+          items.push(normalized);
+        }
+      } else {
+        objectFailures += 1;
+        if (!fatalUpstreamError && outcome.reason) {
+          fatalUpstreamError = outcome.reason;
+        }
+      }
+    }
+  }
+
+  if (items.length === 0 && objectFailures === objectIDs.length && fatalUpstreamError) {
+    throw fatalUpstreamError;
+  }
+
+  const total = Number(data?.total) || 0;
+  const hasMore = total > offset + objectIDs.length && objectIDs.length >= perPage;
+
+  return { items, hasMore };
+}
+
+/**
+ * Fetch a single paginated image search page from the NASA Image and Video Library API
+ * without an API key (`8000ms` timeout).
+ * @param {object} [params]
+ * @returns {Promise<{ items: Array<ReturnType<typeof normalizeCandidate>>, hasMore: boolean }>}
+ */
+export async function fetchNasaPage({
+  query = 'cyan nebula',
+  page = 1,
+  perPage = SOURCE_CONFIGS.nasa.perPage,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetries = SOURCE_CONFIGS.nasa.maxRetries,
+  fetchImpl = globalThis.fetch,
+  signal,
+} = {}) {
+  const url = new URL('https://images-api.nasa.gov/search');
+  url.searchParams.set('q', query);
+  url.searchParams.set('media_type', 'image');
+  url.searchParams.set('page', String(page));
+  url.searchParams.set('page_size', String(perPage));
+
+  const response = await fetchWithRetry(url.toString(), {
+    headers: {
+      'User-Agent': PIPELINE_USER_AGENT,
+      Accept: 'application/json',
+    },
+    timeoutMs,
+    maxRetries,
+    fetchImpl,
+    signal,
+  });
+
+  const data = await response.json();
+  const rawItems = Array.isArray(data?.collection?.items) ? data.collection.items : [];
+  const items = rawItems.map(normalizeNasaItem).filter(Boolean);
+  const collectionLinks = Array.isArray(data?.collection?.links) ? data.collection.links : [];
+  const totalHits = Number(data?.collection?.metadata?.total_hits) || 0;
   const hasMore =
-    artworks.length > 0 &&
-    (totalPages > 0 ? currentPage < totalPages : artworks.length >= perPage);
+    collectionLinks.some((link) => link?.rel === 'next') ||
+    (rawItems.length >= perPage && totalHits > page * perPage);
 
   return { items, hasMore };
 }
@@ -1999,9 +1890,10 @@ export async function fetchWikimediaPage({
 
 const PAGE_FETCHERS = {
   unsplash: fetchUnsplashPage,
-  artic: fetchArticPage,
   openverse: fetchOpenversePage,
   wikimedia: fetchWikimediaPage,
+  met: fetchMetPage,
+  nasa: fetchNasaPage,
   pexels: fetchPexelsPage,
   pixabay: fetchPixabayPage,
 };

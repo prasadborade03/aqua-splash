@@ -149,6 +149,9 @@ export default class Camera {
    * @private
    */
   _handlePointerDown(event) {
+    if (this.experience.isGalleryOpen || this.experience.isInspecting) {
+      return;
+    }
     if (event.pointerType === 'mouse' && event.button !== 0) {
       return;
     }

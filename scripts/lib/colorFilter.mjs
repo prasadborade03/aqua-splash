@@ -4,14 +4,19 @@ const AQUA_SPLASH_RGB = Object.freeze([133, 206, 209]); // Pantone 14-4812 Aqua 
 const AQUA_ALT_RGB = Object.freeze([131, 207, 210]); // #83CFD2
 
 const DEFAULT_HARMONY_DELTA_E_THRESHOLD = 28;
-const DEFAULT_HARMONY_MIN_CHROMA = 13;
+const DEFAULT_HARMONY_MIN_CHROMA = 14;
 const DEFAULT_HARMONY_MIN_MATCH_SCORE = 0.22;
 const DEFAULT_COLOR_POP_DELTA_E_THRESHOLD = 25;
 const DEFAULT_COLOR_POP_MIN_CHROMA = 18;
 const DEFAULT_COLOR_POP_MIN_MATCH_SCORE = 0.05;
 const DEFAULT_COLOR_POP_MAX_NON_AQUA_CHROMA = 26;
 const DEFAULT_MIN_LUMA_STD_DEV = 8;
-const DEFAULT_MAX_FLAT_RATIO = 0.82;
+const DEFAULT_MAX_FLAT_RATIO = 0.80;
+const DEFAULT_SKY_TOP_ROWS = 11; // Top ~35% of 32x32 grid (rows 0..10)
+const DEFAULT_SKY_TOP_AQUA_RATIO = 0.72;
+const DEFAULT_SKY_TOP_EDGE_ENERGY = 11;
+const DEFAULT_FLAT_AQUA_MIN_SCORE = 0.55;
+const DEFAULT_FLAT_AQUA_MIN_EDGE_ENERGY = 9.5;
 const DEFAULT_MAX_HASH_DISTANCE = 6;
 
 const D65_XN = 0.95047;
@@ -237,23 +242,10 @@ function pickDominantBucketHex(buckets) {
 
 /**
  * Analyze an image buffer against the Pantone 14-4812 Aqua Splash (`#85CED1` / `#83CFD2`) palette
- * using dual-mode matching: full-palette `harmony` or selective `color-pop` on neutral/dark scenes,
- * while rejecting blank/solid cards.
+ * using dual-mode matching (`harmony` or `color-pop`), anti-blank/grey-logo checks, top-region
+ * sky-wash rejection, and aqua-region edge-detail verification.
  * @param {Buffer | Uint8Array} imageBuffer
  * @param {object} [options]
- * @param {number} [options.threshold]
- * @param {number} [options.minChroma]
- * @param {number} [options.minMatchScore]
- * @param {number} [options.harmonyThreshold=28]
- * @param {number} [options.harmonyMinChroma=13]
- * @param {number} [options.harmonyMinMatchScore=0.22]
- * @param {number} [options.colorPopThreshold=25]
- * @param {number} [options.colorPopMinChroma=18]
- * @param {number} [options.colorPopMinMatchScore=0.05]
- * @param {number} [options.maxNonAquaChroma=26]
- * @param {number} [options.minLumaStdDev=8]
- * @param {number} [options.maxFlatRatio=0.82]
- * @param {'deltaE76' | 'deltaE2000'} [options.metric='deltaE76']
  * @returns {Promise<{
  *   accepted: boolean,
  *   mode: 'harmony' | 'color-pop' | null,
@@ -263,6 +255,10 @@ function pickDominantBucketHex(buckets) {
  *   lumaStdDev: number,
  *   maxFlatRatio: number,
  *   avgNonAquaChroma: number,
+ *   topAquaRatio: number,
+ *   lowerAquaRatio: number,
+ *   topEdgeEnergy: number,
+ *   aquaEdgeEnergy: number,
  *   rejectReason: string | null,
  * }>}
  */
@@ -281,6 +277,11 @@ export async function analyzeImagePalette(
     maxNonAquaChroma = DEFAULT_COLOR_POP_MAX_NON_AQUA_CHROMA,
     minLumaStdDev = DEFAULT_MIN_LUMA_STD_DEV,
     maxFlatRatio = DEFAULT_MAX_FLAT_RATIO,
+    skyTopRows = DEFAULT_SKY_TOP_ROWS,
+    skyTopAquaRatio = DEFAULT_SKY_TOP_AQUA_RATIO,
+    skyTopEdgeEnergy = DEFAULT_SKY_TOP_EDGE_ENERGY,
+    flatAquaMinScore = DEFAULT_FLAT_AQUA_MIN_SCORE,
+    flatAquaMinEdgeEnergy = DEFAULT_FLAT_AQUA_MIN_EDGE_ENERGY,
     metric = 'deltaE76',
   } = {},
 ) {
@@ -294,10 +295,12 @@ export async function analyzeImagePalette(
     .raw()
     .toBuffer({ resolveWithObject: true });
 
+  const width = info.width;
+  const height = info.height;
   const channels = info.channels;
-  const pixelCount = info.width * info.height;
+  const pixelCount = width * height;
   if (pixelCount === 0 || channels < 3) {
-    throw new Error(`Unexpected raw pixel format (${info.width}x${info.height}, ${channels} channels).`);
+    throw new Error(`Unexpected raw pixel format (${width}x${height}, ${channels} channels).`);
   }
 
   let harmonyMatchCount = 0;
@@ -312,6 +315,16 @@ export async function analyzeImagePalette(
   let sumLumaSq = 0;
   let maxColorCount = 0;
 
+  const topRowLimit = Math.min(height, Math.max(1, skyTopRows));
+  let topPixelCount = 0;
+  let topSkyAquaCount = 0;
+  let lowerPixelCount = 0;
+  let lowerSkyAquaCount = 0;
+
+  const lumas = new Float64Array(pixelCount);
+  const isHarmonyMask = new Uint8Array(pixelCount);
+  const isColorPopMask = new Uint8Array(pixelCount);
+
   // Quantize matching pixels into 4-bit/channel buckets per mode to find the dominant Aqua tone.
   /** @type {Map<number, { count: number, r: number, g: number, b: number }>} */
   const harmonyBuckets = new Map();
@@ -321,47 +334,127 @@ export async function analyzeImagePalette(
   /** @type {Map<number, number>} */
   const exactColors = new Map();
 
-  for (let i = 0; i < pixelCount; i += 1) {
-    const offset = i * channels;
-    const r = data[offset];
-    const g = data[offset + 1];
-    const b = data[offset + 2];
+  for (let y = 0; y < height; y += 1) {
+    const inTopRegion = y < topRowLimit;
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      const offset = i * channels;
+      const r = data[offset];
+      const g = data[offset + 1];
+      const b = data[offset + 2];
 
-    sumR += r;
-    sumG += g;
-    sumB += b;
+      sumR += r;
+      sumG += g;
+      sumB += b;
 
-    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    sumLuma += luma;
-    sumLumaSq += luma * luma;
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      lumas[i] = luma;
+      sumLuma += luma;
+      sumLumaSq += luma * luma;
 
-    const rgbKey = (r << 16) | (g << 8) | b;
-    const colorCount = (exactColors.get(rgbKey) || 0) + 1;
-    exactColors.set(rgbKey, colorCount);
-    if (colorCount > maxColorCount) {
-      maxColorCount = colorCount;
+      const rgbKey = (r << 16) | (g << 8) | b;
+      const colorCount = (exactColors.get(rgbKey) || 0) + 1;
+      exactColors.set(rgbKey, colorCount);
+      if (colorCount > maxColorCount) {
+        maxColorCount = colorCount;
+      }
+
+      const lab = rgbToLab(r, g, b);
+      sumL += lab.L;
+      const chroma = Math.sqrt(lab.a * lab.a + lab.b * lab.b);
+
+      const dist = Math.min(
+        distanceFn(lab, AQUA_TARGET_LABS[0]),
+        distanceFn(lab, AQUA_TARGET_LABS[1]),
+      );
+
+      const matchesHarmony = dist < harmonyThreshold && chroma >= harmonyMinChroma;
+      const matchesColorPop = dist < colorPopThreshold && chroma >= colorPopMinChroma;
+      const matchesSkyCyan =
+        matchesHarmony || (dist < 34 && chroma >= 12 && lab.b <= 2 && lab.a <= 6);
+
+      if (inTopRegion) {
+        topPixelCount += 1;
+        if (matchesSkyCyan) {
+          topSkyAquaCount += 1;
+        }
+      } else {
+        lowerPixelCount += 1;
+        if (matchesSkyCyan) {
+          lowerSkyAquaCount += 1;
+        }
+      }
+
+      if (matchesHarmony) {
+        harmonyMatchCount += 1;
+        isHarmonyMask[i] = 1;
+        addPixelToBucket(harmonyBuckets, r, g, b);
+      }
+
+      if (matchesColorPop) {
+        colorPopMatchCount += 1;
+        isColorPopMask[i] = 1;
+        addPixelToBucket(colorPopBuckets, r, g, b);
+      } else {
+        nonAquaChromaSum += chroma;
+        nonAquaCount += 1;
+      }
     }
+  }
 
-    const lab = rgbToLab(r, g, b);
-    sumL += lab.L;
-    const chroma = Math.sqrt(lab.a * lab.a + lab.b * lab.b);
+  // Compute local neighbor gradient energy for the top 35% region and for matched Aqua pixels.
+  let topEdgeSum = 0;
+  let topEdgePairs = 0;
+  let harmonyEdgeSum = 0;
+  let harmonyEdgePairs = 0;
+  let popEdgeSum = 0;
+  let popEdgePairs = 0;
 
-    const dist = Math.min(
-      distanceFn(lab, AQUA_TARGET_LABS[0]),
-      distanceFn(lab, AQUA_TARGET_LABS[1]),
-    );
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      const luma = lumas[i];
 
-    if (dist < harmonyThreshold && chroma >= harmonyMinChroma) {
-      harmonyMatchCount += 1;
-      addPixelToBucket(harmonyBuckets, r, g, b);
-    }
+      if (y < topRowLimit) {
+        if (x + 1 < width) {
+          topEdgeSum += Math.abs(luma - lumas[i + 1]);
+          topEdgePairs += 1;
+        }
+        if (y + 1 < topRowLimit) {
+          topEdgeSum += Math.abs(luma - lumas[i + width]);
+          topEdgePairs += 1;
+        }
+      }
 
-    if (dist < colorPopThreshold && chroma >= colorPopMinChroma) {
-      colorPopMatchCount += 1;
-      addPixelToBucket(colorPopBuckets, r, g, b);
-    } else {
-      nonAquaChromaSum += chroma;
-      nonAquaCount += 1;
+      if (isHarmonyMask[i] || isColorPopMask[i]) {
+        let pixelGradSum = 0;
+        let pixelNeighbors = 0;
+        if (x > 0) {
+          pixelGradSum += Math.abs(luma - lumas[i - 1]);
+          pixelNeighbors += 1;
+        }
+        if (x + 1 < width) {
+          pixelGradSum += Math.abs(luma - lumas[i + 1]);
+          pixelNeighbors += 1;
+        }
+        if (y > 0) {
+          pixelGradSum += Math.abs(luma - lumas[i - width]);
+          pixelNeighbors += 1;
+        }
+        if (y + 1 < height) {
+          pixelGradSum += Math.abs(luma - lumas[i + width]);
+          pixelNeighbors += 1;
+        }
+
+        if (isHarmonyMask[i]) {
+          harmonyEdgeSum += pixelGradSum;
+          harmonyEdgePairs += pixelNeighbors;
+        }
+        if (isColorPopMask[i]) {
+          popEdgeSum += pixelGradSum;
+          popEdgePairs += pixelNeighbors;
+        }
+      }
     }
   }
 
@@ -373,11 +466,16 @@ export async function analyzeImagePalette(
   const lumaStdDev = Math.sqrt(variance);
   const maxFlatRatioSeen = maxColorCount / pixelCount;
   const avgNonAquaChroma = nonAquaCount > 0 ? nonAquaChromaSum / nonAquaCount : 0;
+  const topAquaRatio = topPixelCount > 0 ? topSkyAquaCount / topPixelCount : 0;
+  const lowerAquaRatio = lowerPixelCount > 0 ? lowerSkyAquaCount / lowerPixelCount : 0;
+  const topEdgeEnergy = topEdgePairs > 0 ? topEdgeSum / topEdgePairs : 0;
 
   let mode = null;
   let rejectReason = null;
   if (lumaStdDev < minLumaStdDev || maxFlatRatioSeen > maxFlatRatio) {
     rejectReason = 'solid-blank';
+  } else if (topAquaRatio >= skyTopAquaRatio && topEdgeEnergy < skyTopEdgeEnergy) {
+    rejectReason = 'sky-dominated';
   } else if (harmonyMatchScore >= harmonyMinMatchScore) {
     mode = 'harmony';
   } else if (
@@ -396,12 +494,21 @@ export async function analyzeImagePalette(
   }
 
   let matchScore = harmonyMatchScore;
+  let aquaEdgeEnergy = harmonyEdgePairs > 0 ? harmonyEdgeSum / harmonyEdgePairs : 0;
+  if (mode === 'color-pop') {
+    matchScore = colorPopMatchScore;
+    aquaEdgeEnergy = popEdgePairs > 0 ? popEdgeSum / popEdgePairs : 0;
+  }
+
+  if (mode !== null && matchScore > flatAquaMinScore && aquaEdgeEnergy < flatAquaMinEdgeEnergy) {
+    mode = null;
+    rejectReason = 'flat-water-or-sky';
+  }
+
   let dominantHex;
   if (mode === 'harmony') {
-    matchScore = harmonyMatchScore;
     dominantHex = pickDominantBucketHex(harmonyBuckets);
   } else if (mode === 'color-pop') {
-    matchScore = colorPopMatchScore;
     dominantHex = pickDominantBucketHex(colorPopBuckets);
   } else {
     dominantHex = rgbToHex(sumR / pixelCount, sumG / pixelCount, sumB / pixelCount);
@@ -416,6 +523,10 @@ export async function analyzeImagePalette(
     lumaStdDev,
     maxFlatRatio: maxFlatRatioSeen,
     avgNonAquaChroma,
+    topAquaRatio,
+    lowerAquaRatio,
+    topEdgeEnergy,
+    aquaEdgeEnergy,
     rejectReason,
   };
 }

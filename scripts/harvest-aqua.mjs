@@ -42,9 +42,10 @@ const BATCH_CONCURRENCY = 6;
 const NUM_CATEGORIES = Object.keys(CATEGORY_QUERIES).length || 64;
 
 const SOURCE_LICENSES = Object.freeze({
-  artic: 'Art Institute of Chicago',
   openverse: 'Openverse / CC',
   wikimedia: 'Wikimedia Commons',
+  met: 'The Metropolitan Museum of Art (CC0)',
+  nasa: 'NASA Public Domain',
   unsplash: 'Unsplash License',
   pexels: 'Pexels License',
   pixabay: 'Pixabay License',
@@ -63,18 +64,22 @@ Options:
   -h, --help                 Show this help message and exit
   --dry-run                  Save preview WebPs, manifest.json, and index.html to .cache/dry-run/
   --reset                    Delete old state, shards, cards, and manifest (or .cache/dry-run) before harvesting
+  --fill-missing             Keep up to maxPerClass per taxonomy class and harvest missing slots first
+  --audit                    Print concise class distribution summary and source breakdown, then exit
   --limit=N                  Maximum number of source candidates to inspect (default: unlimited)
-  --target=N                 Target number of accepted catalog images (default: ${DEFAULT_TARGET})
+  --target=N                 Target total images (default: ${DEFAULT_TARGET})
+  --per-class=N              Max images allowed per class (default: clamp(ceil(target/${NUM_CATEGORIES}), 5, 6))
   --batch-timeout=N          Max seconds per source batch (default: ${DEFAULT_BATCH_TIMEOUT_SEC})
   --max-minutes=N            Max minutes for the entire harvest run (default: ${DEFAULT_MAX_MINUTES})
-  --sources=LIST             Comma-separated sources: unsplash,artic,openverse,wikimedia (default: ${DEFAULT_SOURCES.join(',')})
+  --sources=LIST             Comma-separated sources: openverse,wikimedia,met,nasa,unsplash (default: ${DEFAULT_SOURCES.join(',')})
   --out-dir=PATH             Override output dataset directory (default: DATASET_OUT_DIR or ./dataset-dist)
   --sync-only                Sync local .cache/harvest-state.json with dataset state/harvest-state.json and exit
 
 Examples:
   npm run harvest:dry
-  node scripts/harvest-aqua.mjs --dry-run --reset --limit=45 --sources=unsplash,artic,openverse,wikimedia
-  npm run harvest -- --target=500 --sources=unsplash,artic,openverse,wikimedia
+  npm run audit:dataset
+  node scripts/harvest-aqua.mjs --dry-run --reset --limit=64 --sources=openverse,wikimedia,met,nasa
+  npm run harvest -- --target=640 --fill-missing --sources=openverse,wikimedia,met,nasa,unsplash
   npm run harvest:sync-state
 `);
 }
@@ -136,9 +141,13 @@ export function parseArgs(argv = process.argv.slice(2)) {
     help: false,
     dryRun: false,
     reset: false,
+    fillMissing: false,
+    audit: false,
     syncOnly: false,
     limit: Infinity,
     target: DEFAULT_TARGET,
+    targetProvided: false,
+    perClass: null,
     batchTimeout: DEFAULT_BATCH_TIMEOUT_SEC,
     maxMinutes: DEFAULT_MAX_MINUTES,
     sources: [...DEFAULT_SOURCES],
@@ -160,6 +169,14 @@ export function parseArgs(argv = process.argv.slice(2)) {
       options.reset = true;
       continue;
     }
+    if (arg === '--fill-missing') {
+      options.fillMissing = true;
+      continue;
+    }
+    if (arg === '--audit') {
+      options.audit = true;
+      continue;
+    }
     if (arg === '--sync-only') {
       options.syncOnly = true;
       continue;
@@ -174,6 +191,13 @@ export function parseArgs(argv = process.argv.slice(2)) {
     if (arg === '--target' || arg.startsWith('--target=')) {
       const value = arg.includes('=') ? arg.slice('--target='.length) : argv[++i];
       options.target = parseIntegerFlag('--target', value, 1);
+      options.targetProvided = true;
+      continue;
+    }
+
+    if (arg === '--per-class' || arg.startsWith('--per-class=')) {
+      const value = arg.includes('=') ? arg.slice('--per-class='.length) : argv[++i];
+      options.perClass = parseIntegerFlag('--per-class', value, 1);
       continue;
     }
 
@@ -663,6 +687,179 @@ function inspectSourceCredentials(sources) {
 }
 
 /**
+ * Run `--audit` mode to inspect concise class balance, min/max/avg distribution, and source breakdown.
+ * @param {ReturnType<typeof createDatasetStorage>} dataset
+ */
+export async function runAudit(dataset) {
+  let records = await dataset.loadExistingRecords();
+  if (records.length === 0) {
+    const [datasetState, localState] = await Promise.all([
+      dataset.loadDatasetState(),
+      loadLocalState(),
+    ]);
+    const mergedRecords = {
+      ...(localState?.records || {}),
+      ...(datasetState?.records || {}),
+    };
+    records = Object.values(mergedRecords);
+  }
+
+  const knownCategories = Object.keys(CATEGORY_QUERIES);
+  const categoryCounts = new Map(knownCategories.map((cat) => [cat, 0]));
+  const categorySources = new Map(knownCategories.map((cat) => [cat, new Map()]));
+  const extraCategories = new Map();
+  const extraSources = new Map();
+  const sourceTotals = new Map();
+
+  for (const record of records) {
+    const cat = String(record?.category || 'uncategorized').trim() || 'uncategorized';
+    const src = String(record?.source || 'unknown').trim().toLowerCase() || 'unknown';
+    sourceTotals.set(src, (sourceTotals.get(src) || 0) + 1);
+
+    if (categoryCounts.has(cat)) {
+      categoryCounts.set(cat, categoryCounts.get(cat) + 1);
+      const srcMap = categorySources.get(cat);
+      srcMap.set(src, (srcMap.get(src) || 0) + 1);
+    } else {
+      extraCategories.set(cat, (extraCategories.get(cat) || 0) + 1);
+      if (!extraSources.has(cat)) {
+        extraSources.set(cat, new Map());
+      }
+      const srcMap = extraSources.get(cat);
+      srcMap.set(src, (srcMap.get(src) || 0) + 1);
+    }
+  }
+
+  let minCount = Infinity;
+  let maxCount = 0;
+  let populatedCount = 0;
+  let emptyCount = 0;
+  let taxonomyRecordCount = 0;
+
+  for (const cat of knownCategories) {
+    const count = categoryCounts.get(cat) || 0;
+    taxonomyRecordCount += count;
+    if (count < minCount) minCount = count;
+    if (count > maxCount) maxCount = count;
+    if (count > 0) {
+      populatedCount += 1;
+    } else {
+      emptyCount += 1;
+    }
+  }
+
+  const allPopulated = [
+    ...knownCategories
+      .map((cat) => ({
+        cat,
+        count: categoryCounts.get(cat) || 0,
+        sources: categorySources.get(cat),
+        legacy: false,
+      }))
+      .filter((item) => item.count > 0),
+    ...[...extraCategories.entries()].map(([cat, count]) => ({
+      cat,
+      count,
+      sources: extraSources.get(cat) || new Map(),
+      legacy: true,
+    })),
+  ].sort((a, b) => b.count - a.count || a.cat.localeCompare(b.cat));
+
+  const topTen = allPopulated.slice(0, 10);
+
+  console.log('');
+  console.log(`=== Aqua Splash Dataset Audit (${dataset.outDir}) ===`);
+
+  if (topTen.length > 0) {
+    console.log('Top 10 populated classes:');
+    console.log(' #  | Class                           | Count | Sources');
+    console.log('----+---------------------------------+-------+------------------------------');
+    topTen.forEach((item, idx) => {
+      const srcSummary = [...item.sources.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([src, n]) => `${src}:${n}`)
+        .join(', ');
+      const numStr = String(idx + 1).padStart(2, ' ');
+      const label = item.legacy ? `${item.cat} (legacy)` : item.cat;
+      const catStr = label.slice(0, 31).padEnd(31, ' ');
+      const cntStr = String(item.count).padStart(5, ' ');
+      console.log(` ${numStr} | ${catStr} | ${cntStr} | ${srcSummary || '-'}`);
+    });
+  } else {
+    console.log('No populated classes found.');
+  }
+
+  const avgCount = knownCategories.length > 0 ? taxonomyRecordCount / knownCategories.length : 0;
+  const safeMin = Number.isFinite(minCount) ? minCount : 0;
+  const legacyImageTotal = [...extraCategories.values()].reduce((sum, n) => sum + n, 0);
+  const sourceLine =
+    sourceTotals.size > 0
+      ? [...sourceTotals.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([src, n]) => `${src}=${n}`)
+          .join(', ')
+      : 'none';
+
+  console.log('');
+  console.log(`Total images:        ${records.length}`);
+  console.log(`Total classes:       ${knownCategories.length}`);
+  console.log(`Populated / empty:   ${populatedCount} populated / ${emptyCount} empty`);
+  if (extraCategories.size > 0) {
+    console.log(`Legacy classes kept: ${extraCategories.size} (${legacyImageTotal} images)`);
+  }
+  console.log(`Class min / max:     ${safeMin} / ${maxCount} (gap=${maxCount - safeMin}, avg=${avgCount.toFixed(2)})`);
+  console.log(`Source breakdown:    ${sourceLine}`);
+}
+
+/**
+ * Keep existing valid records (including legacy class slugs), capping active taxonomy classes at
+ * `perClassCap`, and rebuild state arrays from the kept records.
+ * @param {Array<object>} records
+ * @param {number} perClassCap
+ */
+export function normalizeBalancedRecords(records, perClassCap) {
+  const knownSet = new Set(Object.keys(CATEGORY_QUERIES));
+  const counts = new Map();
+  const keptRecords = [];
+  const trimmedRecords = [];
+
+  for (const record of records) {
+    const cat = String(record?.category || '').trim();
+    const id = String(record?.id || record?.sourceId || '').trim();
+    if (!id || !cat) {
+      trimmedRecords.push(record);
+      continue;
+    }
+
+    const current = counts.get(cat) || 0;
+    if (knownSet.has(cat) && current >= perClassCap) {
+      trimmedRecords.push(record);
+      continue;
+    }
+
+    counts.set(cat, current + 1);
+    keptRecords.push(record);
+  }
+
+  let rebuiltState = createEmptyState();
+  for (const record of keptRecords) {
+    const sourceId = String(record.sourceId || record.id);
+    rebuiltState = addStateEntry(rebuiltState, {
+      ...record,
+      sourceId,
+      ...(record.dHash ? { dHash: record.dHash } : {}),
+    });
+  }
+
+  return {
+    keptRecords,
+    trimmedCount: trimmedRecords.length,
+    categoryCounts: counts,
+    rebuiltState,
+  };
+}
+
+/**
  * Run `--sync-only` mode to synchronize `.cache/harvest-state.json` and dataset `state/harvest-state.json`.
  * @param {ReturnType<typeof createDatasetStorage>} dataset
  */
@@ -693,6 +890,8 @@ export async function evaluateAndSaveCandidate({
   maxPerClass = Infinity,
   getBatchSaved = () => 0,
   onCommitted,
+  onUpstreamError,
+  onInspectionSuccess,
   downloadImageImpl = ctx?.downloadImageImpl ?? downloadImageBuffer,
   analyzePaletteImpl = ctx?.analyzePaletteImpl ?? analyzeImagePalette,
   computeDHashImpl = ctx?.computeDHashImpl ?? computeDHash,
@@ -765,12 +964,14 @@ export async function evaluateAndSaveCandidate({
         });
       } catch (error) {
         stats.downloadErrors += 1;
+        onUpstreamError?.(error);
         console.warn(`${batchTag} Failed to download preview ${candidate.sourceId}: ${error.message}`);
         return false;
       }
     } else {
       if (!downloadUrl) {
         stats.downloadErrors += 1;
+        onUpstreamError?.(new Error('Missing downloadUrl'));
         console.warn(`${batchTag} Missing downloadUrl for ${candidate.sourceId}`);
         return false;
       }
@@ -781,6 +982,7 @@ export async function evaluateAndSaveCandidate({
         fullImageBuffer = analysisBuffer;
       } catch (error) {
         stats.downloadErrors += 1;
+        onUpstreamError?.(error);
         console.warn(`${batchTag} Failed to download ${candidate.sourceId}: ${error.message}`);
         return false;
       }
@@ -797,6 +999,7 @@ export async function evaluateAndSaveCandidate({
       palette = await analyzePaletteImpl(analysisBuffer);
       if (!palette.accepted) {
         stats.colorRejected += 1;
+        onInspectionSuccess?.();
         return false;
       }
 
@@ -804,10 +1007,12 @@ export async function evaluateAndSaveCandidate({
       const isDup = seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash));
       if (isDup) {
         stats.duplicateRejected += 1;
+        onInspectionSuccess?.();
         return false;
       }
     } catch (error) {
       stats.downloadErrors += 1;
+      onUpstreamError?.(error);
       console.warn(`${batchTag} Failed to analyze ${candidate.sourceId}: ${error.message}`);
       return false;
     }
@@ -833,6 +1038,7 @@ export async function evaluateAndSaveCandidate({
       if (!fullImageBuffer) {
         if (!downloadUrl) {
           stats.downloadErrors += 1;
+          onUpstreamError?.(new Error('Missing downloadUrl'));
           console.warn(`${batchTag} Missing downloadUrl for ${candidate.sourceId}`);
           return false;
         }
@@ -842,6 +1048,7 @@ export async function evaluateAndSaveCandidate({
           });
         } catch (error) {
           stats.downloadErrors += 1;
+          onUpstreamError?.(error);
           console.warn(`${batchTag} Failed to download ${candidate.sourceId}: ${error.message}`);
           return false;
         }
@@ -857,6 +1064,7 @@ export async function evaluateAndSaveCandidate({
         transcoded = await transcodeImpl(fullImageBuffer);
       } catch (error) {
         stats.downloadErrors += 1;
+        onUpstreamError?.(error);
         console.warn(`${batchTag} Failed to transcode ${candidate.sourceId}: ${error.message}`);
         return false;
       }
@@ -868,6 +1076,7 @@ export async function evaluateAndSaveCandidate({
 
       if (seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash))) {
         stats.duplicateRejected += 1;
+        onInspectionSuccess?.();
         return false;
       }
 
@@ -903,6 +1112,7 @@ export async function evaluateAndSaveCandidate({
 
     if (seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash))) {
       stats.duplicateRejected += 1;
+      onInspectionSuccess?.();
       return false;
     }
 
@@ -943,6 +1153,7 @@ export async function evaluateAndSaveCandidate({
     }
 
     onCommitted?.();
+    onInspectionSuccess?.();
 
     const shouldCheckpoint =
       stats.saved % CHECKPOINT_INTERVAL === 0 && typeof ctx.flushCheckpoint === 'function';
@@ -1029,8 +1240,58 @@ export async function runSourceBatch({
   let batchSaved = 0;
   let searchRequests = 0;
   let consecutiveEmptySearches = 0;
+  let consecutiveErrors = 0;
+  let errorCount = 0;
+  let circuitBreakerTripped = false;
   let sourceExhausted = false;
   let hasMadeRequest = false;
+
+  const isRetryableOrBlockedError = (error) => {
+    if (!error) return false;
+    const status = Number(error?.status);
+    if (status === 403 || status === 429 || status >= 500) {
+      return true;
+    }
+    const msg = String(error?.message || '');
+    const name = String(error?.name || '');
+    const code = String(error?.code || '');
+    return (
+      name === 'TimeoutError' ||
+      name === 'AbortError' ||
+      code === 'ETIMEDOUT' ||
+      code === 'ECONNRESET' ||
+      code === 'ECONNREFUSED' ||
+      code === 'ENOTFOUND' ||
+      code === 'EAI_AGAIN' ||
+      /\bHTTP\s+(?:403|429|5\d\d)\b/i.test(msg) ||
+      /timed?\s*out|aborted|fetch failed|network|socket|ECONN|ENOTFOUND/i.test(msg)
+    );
+  };
+
+  const tripCircuitBreakerIfNeeded = () => {
+    if (circuitBreakerTripped) {
+      return true;
+    }
+    if (
+      consecutiveErrors >= 8 ||
+      (batchInspected >= 15 && batchSaved === 0 && errorCount / batchInspected >= 0.8)
+    ) {
+      circuitBreakerTripped = true;
+      console.warn(
+        `${batchTag} Circuit breaker tripped (upstream blocking/rate-limiting); skipping to next source...`,
+      );
+      return true;
+    }
+    return false;
+  };
+
+  const recordBatchError = (error) => {
+    errorCount += 1;
+    if (isRetryableOrBlockedError(error) || !error?.status) {
+      consecutiveErrors += 1;
+    }
+    tripCircuitBreakerIfNeeded();
+  };
 
   const maxSearchRequests = Number.isFinite(batchLimit)
     ? Math.max(batchLimit * 2, 16)
@@ -1040,6 +1301,7 @@ export async function runSourceBatch({
     : 128;
 
   const isBatchStopped = () =>
+    circuitBreakerTripped ||
     ctx.isInterrupted?.() ||
     checkTimeouts() ||
     ctx.stats.saved >= remainingTarget ||
@@ -1052,7 +1314,7 @@ export async function runSourceBatch({
   const maxInspectPerPass = Number.isFinite(batchLimit)
     ? Math.max(4, Math.ceil(batchLimit / 4))
     : Infinity;
-  const maxAcceptPerCategoryPass = Number.isFinite(batchLimit) && batchLimit <= 30 ? 1 : 2;
+  const maxAcceptPerCategoryPass = 1;
   const workerCount = Math.max(1, concurrency);
 
   // Serialize API search page fetches and round-robin queue refills across workers.
@@ -1075,12 +1337,15 @@ export async function runSourceBatch({
             return null;
           }
 
-          passCategories = shuffleArray(
-            categories.filter(
-              (cat) =>
-                (ctx.categoryCounts.get(cat) || 0) < maxPerClass &&
-                !categoryStates.get(cat).exhausted,
-            ),
+          const underfilled = categories.filter(
+            (cat) =>
+              (ctx.categoryCounts.get(cat) || 0) < maxPerClass &&
+              !categoryStates.get(cat).exhausted,
+          );
+
+          // Priority under-filled scheduling: shuffle for tie-breaking, then target lowest count first.
+          passCategories = shuffleArray(underfilled).sort(
+            (a, b) => (ctx.categoryCounts.get(a) || 0) - (ctx.categoryCounts.get(b) || 0),
           );
 
           if (passCategories.length === 0) {
@@ -1100,15 +1365,21 @@ export async function runSourceBatch({
         const cat = passCategories[passIndex];
         const catState = categoryStates.get(cat);
         const currentCatCount = ctx.categoryCounts.get(cat) || 0;
+        const slotsRemainingForClass = maxPerClass - currentCatCount;
         const passAcceptCap = Math.min(
           maxAcceptPerCategoryPass,
-          maxPerClass - currentCatCount,
+          slotsRemainingForClass,
           sourceCap - batchSaved,
           remainingTarget - ctx.stats.saved,
         );
-        const maxClaimsThisPass = Math.min(maxInspectPerPass, BATCH_CONCURRENCY);
+        const maxClaimsThisPass = Math.min(
+          maxInspectPerPass,
+          BATCH_CONCURRENCY,
+          Math.max(0, slotsRemainingForClass) * 3,
+        );
 
         if (
+          slotsRemainingForClass <= 0 ||
           passAcceptCap <= 0 ||
           catState.exhausted ||
           catState.passAccepted >= passAcceptCap ||
@@ -1155,6 +1426,7 @@ export async function runSourceBatch({
             });
           } catch (error) {
             consecutiveEmptySearches += 1;
+            recordBatchError(error);
             console.warn(
               `${batchTag} Query "${query}" (page ${catState.page}) failed: ${error.message}`,
             );
@@ -1162,6 +1434,9 @@ export async function runSourceBatch({
             catState.page = 1;
             if (catState.queryIndex >= catState.queries.length) {
               catState.exhausted = true;
+            }
+            if (circuitBreakerTripped) {
+              return null;
             }
             passIndex += 1;
             continue;
@@ -1240,6 +1515,12 @@ export async function runSourceBatch({
           remainingTarget,
           maxPerClass,
           getBatchSaved: () => batchSaved,
+          onUpstreamError: (error) => {
+            recordBatchError(error);
+          },
+          onInspectionSuccess: () => {
+            consecutiveErrors = 0;
+          },
           onCommitted: () => {
             batchSaved += 1;
             catState.passAccepted += 1;
@@ -1247,6 +1528,7 @@ export async function runSourceBatch({
         });
       } finally {
         batchInspected += 1;
+        tripCircuitBreakerIfNeeded();
         if (batchInspected % 15 === 0) {
           const elapsedSec = ((Date.now() - batchStartTime) / 1000).toFixed(1);
           console.log(
@@ -1268,7 +1550,7 @@ export async function runSourceBatch({
   console.log(
     `${batchTag} Complete: inspected=${batchFetched}, accepted=${batchSaved}, searches=${searchRequests}, elapsed=${((Date.now() - batchStartTime) / 1000).toFixed(1)}s.`,
   );
-  return { batchFetched, batchSaved, timedOut: batchTimedOut };
+  return { batchFetched, batchSaved, timedOut: batchTimedOut, circuitBreakerTripped };
 }
 
 /**
@@ -1298,6 +1580,11 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
 
+  if (args.audit) {
+    await runAudit(dataset);
+    return;
+  }
+
   if (args.reset) {
     if (args.dryRun) {
       console.log(`[harvest] --reset: deleting ${DRY_RUN_DIR}...`);
@@ -1315,15 +1602,22 @@ export async function main(argv = process.argv.slice(2)) {
     await mkdir(path.join(DRY_RUN_DIR, 'cards', 'full'), { recursive: true });
   }
 
+  const effectiveTarget =
+    args.dryRun && !args.targetProvided && Number.isFinite(args.limit) && args.limit <= NUM_CATEGORIES
+      ? Math.max(1, args.limit)
+      : args.target;
+  const maxPerClass =
+    args.perClass ?? Math.max(5, Math.min(6, Math.ceil(effectiveTarget / NUM_CATEGORIES)));
+
   let state = args.dryRun
     ? args.reset
       ? createEmptyState()
       : await loadLocalState()
     : await dataset.syncState();
-  const existingRecords = args.dryRun ? [] : await dataset.loadExistingRecords();
-  const existingCount = args.dryRun
-    ? 0
-    : Math.max(existingRecords.length, Object.keys(state.records).length);
+  let existingRecords = args.dryRun ? [] : await dataset.loadExistingRecords();
+  if (!args.dryRun && existingRecords.length === 0 && Object.keys(state.records).length > 0) {
+    existingRecords = Object.values(state.records);
+  }
 
   const stats = {
     fetched: 0,
@@ -1336,9 +1630,43 @@ export async function main(argv = process.argv.slice(2)) {
     totalBytes: 0,
   };
 
-  if (!args.dryRun && existingCount >= args.target) {
+  let categoryCounts = new Map();
+
+  if (!args.dryRun && args.fillMissing) {
+    const balanced = normalizeBalancedRecords(existingRecords, maxPerClass);
+    existingRecords = balanced.keptRecords;
+    state = balanced.rebuiltState;
+    categoryCounts = balanced.categoryCounts;
+
+    if (balanced.trimmedCount > 0) {
+      console.log(
+        `[harvest] --fill-missing: trimmed ${balanced.trimmedCount} invalid/excess record(s) to enforce maxPerClass=${maxPerClass}.`,
+      );
+      await dataset.publishCatalog([], { existingRecords });
+      await Promise.all([dataset.saveLocalState(state), dataset.saveDatasetState(state)]);
+    }
+  } else {
+    for (const existing of existingRecords) {
+      const cat = String(existing?.category || '').trim();
+      if (cat) {
+        categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
+      }
+    }
+  }
+
+  const existingCount = args.dryRun
+    ? 0
+    : Math.max(existingRecords.length, Object.keys(state.records).length);
+  const missingSlots = Object.keys(CATEGORY_QUERIES).reduce(
+    (sum, cat) => sum + Math.max(0, maxPerClass - (categoryCounts.get(cat) || 0)),
+    0,
+  );
+
+  if (!args.dryRun && (args.fillMissing ? missingSlots === 0 : existingCount >= effectiveTarget)) {
     console.log(
-      `[harvest] Dataset already has ${existingCount} records (target: ${args.target}). Pass a higher --target=N to harvest more.`,
+      args.fillMissing
+        ? `[harvest] --fill-missing: all ${NUM_CATEGORIES} classes have reached maxPerClass=${maxPerClass} (${existingRecords.length} records).`
+        : `[harvest] Dataset already has ${existingCount} records (target: ${effectiveTarget}). Pass a higher --target=N or --fill-missing.`,
     );
     logSummary(stats, false);
     return;
@@ -1364,13 +1692,6 @@ export async function main(argv = process.argv.slice(2)) {
   const seenSourceIds = new Set(state.seenSourceIds);
   const seenDHashes = [...state.dHashes];
   const acceptedRecords = [];
-  const categoryCounts = new Map();
-  for (const existing of existingRecords) {
-    const cat = String(existing?.category || '').trim();
-    if (cat) {
-      categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
-    }
-  }
 
   let interrupted = false;
   const onSignal = () => {
@@ -1401,9 +1722,17 @@ export async function main(argv = process.argv.slice(2)) {
   let lastFlushedCount = 0;
   let lastPublishedResult = null;
 
-  const remainingTarget = args.dryRun ? args.target : Math.max(0, args.target - existingCount);
-  const sourceCap = Math.ceil(args.target * SOURCE_BATCH_CAP_RATIO);
-  const maxPerClass = Math.max(2, Math.ceil(args.target / NUM_CATEGORIES));
+  const remainingTarget = args.dryRun
+    ? effectiveTarget
+    : args.fillMissing
+      ? missingSlots
+      : Math.max(0, effectiveTarget - existingCount);
+  const sourceCap =
+    configuredSources.length <= 1
+      ? remainingTarget
+      : args.fillMissing
+        ? Math.max(1, Math.ceil(remainingTarget * SOURCE_BATCH_CAP_RATIO))
+        : Math.ceil(effectiveTarget * SOURCE_BATCH_CAP_RATIO);
 
   const ctx = {
     args,

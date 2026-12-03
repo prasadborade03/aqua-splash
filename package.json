@@ -11,6 +11,7 @@
     "harvest:dry": "node scripts/harvest-aqua.mjs --dry-run --limit=30",
     "harvest": "node scripts/harvest-aqua.mjs",
     "harvest:sync-state": "node scripts/harvest-aqua.mjs --sync-only",
+    "audit:dataset": "node scripts/harvest-aqua.mjs --audit",
     "r2:init": "npx wrangler r2 bucket create aqua-splash-assets && npx wrangler r2 bucket cors put aqua-splash-assets --file scripts/r2-cors.json"
   },
   "dependencies": {

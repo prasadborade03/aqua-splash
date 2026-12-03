@@ -29,6 +29,7 @@ export default class Experience {
     this.canvas = canvas;
     this.isStarted = true;
     this.isInspecting = false;
+    this.isGalleryOpen = false;
     this.overlayUI = null;
 
     this.sizes = new Sizes();
@@ -85,8 +86,53 @@ export default class Experience {
    */
   start() {
     this.isStarted = true;
-    if (!this.isInspecting) {
+    if (!this.isInspecting && !this.isGalleryOpen) {
       this.input.setPaused(false);
+    }
+  }
+
+  /**
+   * Open the full-screen Pinterest-style gallery overlay and pause boat sailing.
+   */
+  openGallery() {
+    if (this.isGalleryOpen) {
+      return;
+    }
+
+    if (this.isInspecting) {
+      this.overlayUI?.hideCardModal?.();
+      this.closeCard();
+    }
+
+    this.isGalleryOpen = true;
+    this.input.setPaused(true);
+    this.world?.floatingCards?.clearHover?.();
+    this.overlayUI?.openGallery?.();
+  }
+
+  /**
+   * Close the full-screen gallery overlay and resume boat sailing immediately.
+   */
+  closeGallery() {
+    if (!this.isGalleryOpen) {
+      return;
+    }
+
+    this.isGalleryOpen = false;
+    this.overlayUI?.closeGallery?.();
+    if (this.isStarted && !this.isInspecting) {
+      this.input.setPaused(false);
+    }
+  }
+
+  /**
+   * Toggle the full-screen gallery overlay open or closed.
+   */
+  toggleGallery() {
+    if (this.isGalleryOpen) {
+      this.closeGallery();
+    } else {
+      this.openGallery();
     }
   }
 
@@ -96,7 +142,7 @@ export default class Experience {
    * @param {Function} [onReadyForModal]
    */
   openCard(cardData, onReadyForModal) {
-    if (this.isInspecting || !cardData) {
+    if (this.isInspecting || this.isGalleryOpen || !cardData) {
       return;
     }
 
@@ -144,7 +190,7 @@ export default class Experience {
     const floatingCards = this.world?.floatingCards;
     const finishClose = () => {
       this.isInspecting = false;
-      if (this.isStarted) {
+      if (this.isStarted && !this.isGalleryOpen) {
         this.input.setPaused(false);
       }
     };

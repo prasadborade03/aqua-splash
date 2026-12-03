@@ -1,11 +1,18 @@
 import QualityControl from './QualityControl.js';
+import { renderHighResCardDataUrl } from '../experience/world/cards/ProceduralCardTextures.js';
+import { formatCategoryLabel } from '../services/ImageCatalogService.js';
 
 const MODAL_TRANSITION_MS = 260;
+const SCROLL_LOAD_THRESHOLD_PX = 520;
+const SPARSE_CATEGORY_MIN_CARDS = 12;
+const MAX_AUTO_FILL_BATCHES = 6;
 
 const SOURCE_LABELS = Object.freeze({
-  unsplash: 'Unsplash',
-  wikimedia: 'Wikimedia Commons',
   openverse: 'Openverse',
+  wikimedia: 'Wikimedia Commons',
+  met: 'The Met Museum',
+  nasa: 'NASA Image Library',
+  unsplash: 'Unsplash',
   pexels: 'Pexels',
   pixabay: 'Pixabay',
   local: 'Aqua Archive',
@@ -38,8 +45,44 @@ function sanitizeHttpUrl(rawUrl) {
 }
 
 /**
- * Coordinates the Aqua Splash HTML overlay HUD,
- * quality preset control, and 2D card inspection modal.
+ * Check whether the user prefers reduced motion.
+ * @returns {boolean}
+ */
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+  );
+}
+
+/**
+ * Schedule a frame callback with a setTimeout fallback for non-browser test environments.
+ * @param {() => void} callback
+ * @returns {{ id: number | ReturnType<typeof setTimeout>, isRaf: boolean }}
+ */
+function scheduleFrame(callback) {
+  if (typeof requestAnimationFrame === 'function') {
+    return { id: requestAnimationFrame(callback), isRaf: true };
+  }
+  return { id: setTimeout(callback, 0), isRaf: false };
+}
+
+/**
+ * Cancel a scheduled frame callback created by `scheduleFrame`.
+ * @param {{ id: number | ReturnType<typeof setTimeout>, isRaf: boolean } | null} handle
+ */
+function cancelScheduledFrame(handle) {
+  if (!handle) return;
+  if (handle.isRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(handle.id);
+  } else {
+    clearTimeout(handle.id);
+  }
+}
+
+/**
+ * Coordinates the Aqua Splash HTML overlay HUD, quality preset control,
+ * full-screen Pinterest-style gallery modal, and 2D/3D card inspection views.
  */
 export default class OverlayUI {
   /**
@@ -49,32 +92,138 @@ export default class OverlayUI {
     this.experience = experience;
     this.qualityControl = new QualityControl(experience);
 
+    // Detail / 3D-caption modal elements
     this.modal = document.querySelector('.card-modal');
     this.modalBackdrop = document.querySelector('.card-modal__backdrop');
+    this.modalCloseButton = document.querySelector('.card-modal__close');
     this.modalFrame = document.querySelector('.card-modal__frame');
     this.modalImage = document.querySelector('.card-modal__image');
     this.modalTitle = document.querySelector('.card-modal__title');
     this.modalCredit = document.querySelector('.card-modal__credit');
+    this.modalCategory = document.querySelector('.card-modal__category');
     this.modalBadge = document.querySelector('.card-modal__badge');
     this.modalSwatch = document.querySelector('.card-modal__swatch');
     this.modalBadgeText = document.querySelector('.card-modal__badge-text');
 
+    // Gallery trigger & full-screen masonry modal elements
+    this.galleryTrigger = document.querySelector('.gallery-trigger');
+    this.galleryModal = document.querySelector('.gallery-modal');
+    this.galleryCloseButton = document.querySelector('.gallery-modal__close');
+    this.galleryCount = document.querySelector('.gallery-modal__count');
+    this.galleryFilters = document.querySelector('.gallery-modal__filters');
+    this.galleryScroll = document.querySelector('.gallery-modal__scroll');
+    this.galleryMasonry = document.querySelector('.gallery-modal__masonry');
+    this.galleryStatus = document.querySelector('.gallery-modal__status');
+
     this.isModalOpen = false;
+    this._isGalleryDetail = false;
     this._hideTimerId = null;
-    this._openRafId = null;
+    this._openFrameHandle = null;
     this._modalLoadToken = 0;
 
+    this.isGalleryOpen = false;
+    this._activeCategory = 'All';
+    this._renderedEntryIds = new Set();
+    this._galleryRenderToken = 0;
+    this._scrollLoadInFlight = false;
+    this._autoFillInFlight = false;
+    this._galleryHideTimerId = null;
+    this._galleryOpenFrameHandle = null;
+    this._fallbackDataUrlCache = new Map();
+
     this._onBackdropClick = this._handleBackdropClick.bind(this);
+    this._onModalCloseClick = this._handleModalCloseClick.bind(this);
     this._onKeyDown = this._handleKeyDown.bind(this);
+    this._onGalleryTriggerClick = this._handleGalleryTriggerClick.bind(this);
+    this._onGalleryCloseClick = this._handleGalleryCloseClick.bind(this);
+    this._onGalleryScroll = this._handleGalleryScroll.bind(this);
+    this._onCatalogReady = this._handleCatalogReady.bind(this);
+    this._onCatalogUpdate = this._handleCatalogUpdate.bind(this);
 
     this.modalBackdrop?.addEventListener('click', this._onBackdropClick);
-    window.addEventListener('keydown', this._onKeyDown);
+    this.modalCloseButton?.addEventListener('click', this._onModalCloseClick);
+    this.galleryTrigger?.addEventListener('click', this._onGalleryTriggerClick);
+    this.galleryCloseButton?.addEventListener('click', this._onGalleryCloseClick);
+    this.galleryScroll?.addEventListener('scroll', this._onGalleryScroll, {
+      passive: true,
+    });
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onKeyDown);
+    }
+
+    this.experience?.imageCatalog?.on?.('catalog:ready', this._onCatalogReady);
+    this.experience?.imageCatalog?.on?.('catalog:updated', this._onCatalogUpdate);
   }
 
   /**
-   * Open the centered 2D card modal with immediate cached thumbnail preview and
-   * progressive swap to the 1200px full WebP URL once loaded.
-   * @param {{ title?: string, photographer?: string, license?: string, source?: string, sourceUrl?: string, hueHex?: string, imageSrc?: string, thumbSrc?: string }} payload
+   * Open the full-screen Pinterest-style masonry gallery overlay.
+   */
+  openGallery() {
+    if (!this.galleryModal || this.isGalleryOpen) return;
+
+    if (this.isModalOpen) {
+      this.hideCardModal(false);
+    }
+
+    this._clearGalleryTimers();
+    this.isGalleryOpen = true;
+    this._galleryRenderToken += 1;
+    this._syncGalleryTriggerState(true);
+
+    this._renderGalleryFilters();
+    this._resetAndRenderGalleryGrid();
+    this._updateGalleryHeaderMeta();
+
+    if (this.galleryScroll) {
+      this.galleryScroll.scrollTop = 0;
+    }
+
+    this.galleryModal.hidden = false;
+    if (prefersReducedMotion()) {
+      this.galleryModal.classList.add('is-open');
+    } else {
+      this._galleryOpenFrameHandle = scheduleFrame(() => {
+        this._galleryOpenFrameHandle = null;
+        if (!this.galleryModal || !this.isGalleryOpen) return;
+        this.galleryModal.classList.add('is-open');
+      });
+    }
+
+    this._loadAllRemainingGalleryShards();
+  }
+
+  /**
+   * Close the full-screen gallery overlay.
+   */
+  closeGallery() {
+    if (!this.galleryModal || !this.isGalleryOpen) return;
+
+    if (this.isModalOpen && this._isGalleryDetail) {
+      this.hideCardModal(false);
+    }
+
+    this.isGalleryOpen = false;
+    this._galleryRenderToken += 1;
+    this._clearGalleryTimers();
+    this._syncGalleryTriggerState(false);
+    this.galleryModal.classList.remove('is-open');
+
+    if (prefersReducedMotion()) {
+      this.galleryModal.hidden = true;
+      return;
+    }
+
+    this._galleryHideTimerId = setTimeout(() => {
+      this._galleryHideTimerId = null;
+      if (this.galleryModal && !this.isGalleryOpen) {
+        this.galleryModal.hidden = true;
+      }
+    }, MODAL_TRANSITION_MS);
+  }
+
+  /**
+   * Open the centered 2D detail modal or bottom 3D-preview caption bar.
+   * @param {{ title?: string, photographer?: string, license?: string, source?: string, sourceUrl?: string, category?: string, hueHex?: string, imageSrc?: string, thumbSrc?: string, aspect?: number, is3DPreview?: boolean, isGalleryDetail?: boolean }} payload
    */
   showCardModal(payload = {}) {
     if (!this.modal) return;
@@ -82,32 +231,53 @@ export default class OverlayUI {
     const {
       title = 'Aqua Wonder',
       photographer = 'Aqua Splash Archive',
-      license = 'Curated Aqua Archive',
       source = 'local',
       sourceUrl = '',
+      category = '',
       hueHex = '#85CED1',
       imageSrc = '',
       thumbSrc = '',
       aspect = 4 / 3,
       is3DPreview = false,
+      isGalleryDetail = false,
     } = payload;
 
-    this._clearTimers();
+    this._clearModalTimers();
     this._modalLoadToken += 1;
     const loadToken = this._modalLoadToken;
+    const show3D = Boolean(is3DPreview);
+    const showGalleryDetail = !show3D && Boolean(isGalleryDetail);
+    this._isGalleryDetail = showGalleryDetail;
 
-    this.modal.classList.toggle('is-3d-preview', Boolean(is3DPreview));
+    this.modal.classList.toggle('is-3d-preview', show3D);
+    this.modal.classList.toggle('is-gallery-detail', showGalleryDetail);
 
-    if (this.modalFrame && !is3DPreview) {
-      this.modalFrame.style.aspectRatio = String(
-        Number.isFinite(aspect) && aspect > 0 ? aspect : 4 / 3
-      );
+    if (this.modalCloseButton) {
+      this.modalCloseButton.hidden = show3D;
+    }
+
+    if (this.modalFrame && !show3D) {
+      this.modalFrame.style.aspectRatio = showGalleryDetail
+        ? ''
+        : String(Number.isFinite(aspect) && aspect > 0 ? aspect : 4 / 3);
     }
 
     if (this.modalTitle) this.modalTitle.textContent = title;
     if (this.modalCredit) {
       this._renderModalCredit(photographer, source, sourceUrl);
     }
+
+    const trimmedCategory = String(category || '').trim();
+    if (this.modalCategory) {
+      if (!show3D && trimmedCategory) {
+        this.modalCategory.textContent = trimmedCategory;
+        this.modalCategory.hidden = false;
+      } else {
+        this.modalCategory.textContent = '';
+        this.modalCategory.hidden = true;
+      }
+    }
+
     if (this.modalSwatch) {
       this.modalSwatch.style.backgroundColor = hueHex;
     }
@@ -118,7 +288,7 @@ export default class OverlayUI {
       this.modalBadge.textContent = hexLabel;
     }
 
-    if (this.modalImage && !is3DPreview) {
+    if (this.modalImage && !show3D) {
       this.modalImage.alt = title;
       if (thumbSrc && imageSrc && thumbSrc !== imageSrc && typeof Image !== 'undefined') {
         this.modalImage.src = thumbSrc;
@@ -143,34 +313,37 @@ export default class OverlayUI {
     this.modal.hidden = false;
     this.isModalOpen = true;
 
-    this._openRafId = requestAnimationFrame(() => {
-      this._openRafId = null;
+    if (prefersReducedMotion()) {
+      this.modal.classList.add('is-open');
+      return;
+    }
+
+    this._openFrameHandle = scheduleFrame(() => {
+      this._openFrameHandle = null;
       if (!this.modal || !this.isModalOpen) return;
       this.modal.classList.add('is-open');
     });
   }
 
   /**
-   * Close the 2D card modal and optionally notify Experience to flip the card back to water.
+   * Close the 2D card modal and optionally notify Experience to flip the 3D card back to water.
    * @param {boolean} [notifyExperience=true]
    */
   hideCardModal(notifyExperience = true) {
     if (!this.modal || !this.isModalOpen) return;
 
+    const shouldNotify = notifyExperience && !this._isGalleryDetail;
     this.isModalOpen = false;
+    this._isGalleryDetail = false;
     this._modalLoadToken += 1;
-    this._clearTimers();
+    this._clearModalTimers();
     this.modal.classList.remove('is-open');
 
-    if (notifyExperience) {
+    if (shouldNotify) {
       this.experience?.closeCard?.();
     }
 
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-
-    if (prefersReducedMotion) {
+    if (prefersReducedMotion()) {
       this.modal.hidden = true;
       return;
     }
@@ -184,17 +357,469 @@ export default class OverlayUI {
   }
 
   _handleBackdropClick() {
-    this.hideCardModal(true);
+    this.hideCardModal(!this._isGalleryDetail);
+  }
+
+  _handleModalCloseClick() {
+    this.hideCardModal(!this._isGalleryDetail);
+  }
+
+  _handleGalleryTriggerClick() {
+    if (this.experience?.toggleGallery) {
+      this.experience.toggleGallery();
+      return;
+    }
+    if (this.isGalleryOpen) {
+      this.closeGallery();
+    } else {
+      this.openGallery();
+    }
+  }
+
+  _handleGalleryCloseClick() {
+    if (this.experience?.closeGallery) {
+      this.experience.closeGallery();
+      return;
+    }
+    this.closeGallery();
   }
 
   /**
    * @param {KeyboardEvent} event
    */
   _handleKeyDown(event) {
-    if (event.key === 'Escape' && this.isModalOpen) {
+    if (event.key !== 'Escape') return;
+
+    if (this.isModalOpen) {
       event.preventDefault();
-      this.hideCardModal(true);
+      this.hideCardModal(!this._isGalleryDetail);
+      return;
     }
+
+    if (this.isGalleryOpen) {
+      event.preventDefault();
+      if (this.experience?.closeGallery) {
+        this.experience.closeGallery();
+      } else {
+        this.closeGallery();
+      }
+    }
+  }
+
+  /**
+   * Sync aria-expanded and active styling on the top-left gallery shortcut pill.
+   * @param {boolean} expanded
+   * @private
+   */
+  _syncGalleryTriggerState(expanded) {
+    if (!this.galleryTrigger) return;
+    this.galleryTrigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    this.galleryTrigger.classList.toggle('is-active', expanded);
+  }
+
+  /**
+   * Build/update horizontally scrollable category filter pills (`All` + loaded categories).
+   * @private
+   */
+  _renderGalleryFilters() {
+    if (!this.galleryFilters) return;
+
+    const catalog = this.experience?.imageCatalog;
+    const rawCategories = catalog?.getCategories?.() || [];
+    const categories = ['All'];
+    for (let i = 0; i < rawCategories.length; i += 1) {
+      const cat = String(rawCategories[i] || '').trim();
+      if (cat && !categories.includes(cat)) {
+        categories.push(cat);
+      }
+    }
+
+    if (!categories.includes(this._activeCategory)) {
+      this._activeCategory = 'All';
+    }
+
+    this.galleryFilters.textContent = '';
+    for (let i = 0; i < categories.length; i += 1) {
+      const cat = categories[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gallery-modal__filter';
+      const isActive = cat === this._activeCategory;
+      if (isActive) {
+        btn.classList.add('is-active');
+      }
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      btn.dataset.category = cat;
+      btn.textContent = cat === 'All' ? 'All' : formatCategoryLabel(cat);
+      btn.addEventListener('click', () => {
+        this._selectCategory(cat);
+      });
+      this.galleryFilters.appendChild(btn);
+    }
+  }
+
+  /**
+   * Switch active category filter, re-render matching cards, and auto-fill sparse views.
+   * @param {string} category
+   * @private
+   */
+  _selectCategory(category) {
+    const nextCategory = String(category || 'All').trim() || 'All';
+    if (nextCategory === this._activeCategory) return;
+
+    this._activeCategory = nextCategory;
+    this._galleryRenderToken += 1;
+
+    this._renderGalleryFilters();
+    this._resetAndRenderGalleryGrid();
+    this._updateGalleryHeaderMeta();
+
+    if (this.galleryScroll) {
+      this.galleryScroll.scrollTop = 0;
+    }
+
+    this._loadAllRemainingGalleryShards();
+  }
+
+  /**
+   * Resolve thumbnail & full-resolution image URLs for a catalog entry,
+   * using a cached procedural data URL fallback when `thumbUrl` is null.
+   * @param {object} entry
+   * @returns {{ thumbSrc: string, fullSrc: string }}
+   * @private
+   */
+  _resolveEntrySources(entry) {
+    if (entry?.thumbUrl || entry?.fullUrl) {
+      const fullSrc = entry.fullUrl || entry.thumbUrl || '';
+      const thumbSrc = entry.thumbUrl || fullSrc;
+      return { thumbSrc, fullSrc };
+    }
+
+    const paletteIndex = entry?.paletteIndex ?? 0;
+    if (this._fallbackDataUrlCache.has(paletteIndex)) {
+      const cached = this._fallbackDataUrlCache.get(paletteIndex);
+      return { thumbSrc: cached, fullSrc: cached };
+    }
+
+    let rendered = '';
+    const catalog = this.experience?.imageCatalog;
+    try {
+      if (catalog?.getModalImageSources) {
+        rendered = catalog.getModalImageSources(entry, renderHighResCardDataUrl).thumbSrc;
+      }
+      if (!rendered) {
+        rendered = renderHighResCardDataUrl(paletteIndex);
+      }
+    } catch {
+      const color = encodeURIComponent(entry?.hueHex || '#85CED1');
+      rendered = `data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='300'%3E%3Crect width='100%25' height='100%25' fill='${color}'/%3E%3C/svg%3E`;
+    }
+
+    if (rendered) {
+      this._fallbackDataUrlCache.set(paletteIndex, rendered);
+    }
+    return { thumbSrc: rendered, fullSrc: rendered };
+  }
+
+  /**
+   * Check whether a catalog entry matches the currently selected category pill.
+   * @param {object} entry
+   * @returns {boolean}
+   * @private
+   */
+  _entryMatchesActiveCategory(entry) {
+    if (!entry) return false;
+    if (this._activeCategory === 'All') return true;
+    return String(entry.category || '').trim() === this._activeCategory;
+  }
+
+  /**
+   * Build one uncropped masonry card DOM node for a catalog entry.
+   * @param {object} entry
+   * @returns {HTMLButtonElement}
+   * @private
+   */
+  _createGalleryCardElement(entry) {
+    const { thumbSrc, fullSrc } = this._resolveEntrySources(entry);
+
+    const cardBtn = document.createElement('button');
+    cardBtn.type = 'button';
+    cardBtn.className = 'gallery-card';
+    cardBtn.dataset.entryId = String(entry.id ?? '');
+    cardBtn.setAttribute('aria-label', entry.title || 'Inspect Aqua Splash card');
+
+    const img = document.createElement('img');
+    img.className = 'gallery-card__image';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = entry.title || 'Aqua Splash artwork';
+    img.src = thumbSrc;
+
+    cardBtn.appendChild(img);
+    cardBtn.addEventListener('click', () => {
+      this.showCardModal({
+        title: entry.title || 'Aqua Splash Horizon',
+        photographer: entry.photographer || 'Aqua Splash Archive',
+        license: entry.license || 'Curated Aqua Archive',
+        source: entry.source || 'local',
+        sourceUrl: entry.sourceUrl || '',
+        category: entry.categoryLabel || formatCategoryLabel(entry.category || ''),
+        hueHex: entry.hueHex || '#85CED1',
+        thumbSrc,
+        imageSrc: fullSrc,
+        is3DPreview: false,
+        isGalleryDetail: true,
+      });
+    });
+
+    return cardBtn;
+  }
+
+  /**
+   * Clear and re-populate the masonry grid for the active category.
+   * @private
+   */
+  _resetAndRenderGalleryGrid() {
+    if (!this.galleryMasonry) return;
+    this.galleryMasonry.textContent = '';
+    this._renderedEntryIds.clear();
+    this._appendMatchingGalleryCards();
+  }
+
+  /**
+   * Incrementally append newly loaded entries matching the active category without
+   * disturbing existing cards or scroll position.
+   * @private
+   */
+  _appendMatchingGalleryCards() {
+    if (!this.galleryMasonry) return;
+
+    const entries = this.experience?.imageCatalog?.getAllEntries?.() || [];
+    const fragment = document.createDocumentFragment();
+    let added = 0;
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || !this._entryMatchesActiveCategory(entry)) {
+        continue;
+      }
+      const key = entry.id ?? `idx-${i}`;
+      if (this._renderedEntryIds.has(key)) {
+        continue;
+      }
+      this._renderedEntryIds.add(key);
+      fragment.appendChild(this._createGalleryCardElement(entry));
+      added += 1;
+    }
+
+    if (added > 0) {
+      this.galleryMasonry.appendChild(fragment);
+    }
+  }
+
+  /**
+   * Update the loaded/total count badge and footer loading/empty status message.
+   * @private
+   */
+  _updateGalleryHeaderMeta() {
+    const catalog = this.experience?.imageCatalog;
+    const allEntries = catalog?.getAllEntries?.() || [];
+    const loadedCount = allEntries.length;
+    const totalCount = Math.max(
+      loadedCount,
+      catalog?.getTotalCatalogCount?.() ?? loadedCount
+    );
+    const shownCount = this._renderedEntryIds.size;
+
+    if (this.galleryCount) {
+      if (this._activeCategory === 'All') {
+        this.galleryCount.textContent = `${loadedCount} / ${totalCount} cards`;
+      } else {
+        this.galleryCount.textContent = `${shownCount} in ${formatCategoryLabel(this._activeCategory)} · ${loadedCount} / ${totalCount} loaded`;
+      }
+    }
+
+    if (this.galleryStatus) {
+      if (this._scrollLoadInFlight || this._autoFillInFlight) {
+        this.galleryStatus.textContent = 'Loading more cards…';
+        this.galleryStatus.hidden = false;
+      } else if (shownCount === 0) {
+        this.galleryStatus.textContent = 'No cards loaded in this category yet.';
+        this.galleryStatus.hidden = false;
+      } else {
+        this.galleryStatus.textContent = '';
+        this.galleryStatus.hidden = true;
+      }
+    }
+  }
+
+  /**
+   * Load the next shard when scrolling near the bottom of the gallery container.
+   * @private
+   */
+  _handleGalleryScroll() {
+    if (!this.isGalleryOpen || !this.galleryScroll || this._scrollLoadInFlight) {
+      return;
+    }
+
+    const { scrollTop, clientHeight, scrollHeight } = this.galleryScroll;
+    if (scrollTop + clientHeight >= scrollHeight - SCROLL_LOAD_THRESHOLD_PX) {
+      this._loadMoreFromScroll();
+    }
+  }
+
+  /**
+   * Fetch one incremental gallery shard and append matching cards.
+   * @private
+   */
+  async _loadMoreFromScroll() {
+    const catalog = this.experience?.imageCatalog;
+    if (
+      this._scrollLoadInFlight ||
+      this._autoFillInFlight ||
+      !catalog?.hasMoreGalleryShards?.() ||
+      !catalog?.loadNextGalleryShard
+    ) {
+      return;
+    }
+
+    const token = this._galleryRenderToken;
+    this._scrollLoadInFlight = true;
+    this._updateGalleryHeaderMeta();
+
+    try {
+      await catalog.loadNextGalleryShard();
+    } catch {
+      // Fail quietly so scrolling stays responsive.
+    } finally {
+      this._scrollLoadInFlight = false;
+      if (this.isGalleryOpen && this._galleryRenderToken === token) {
+        this._renderGalleryFilters();
+        this._appendMatchingGalleryCards();
+        this._updateGalleryHeaderMeta();
+      }
+    }
+  }
+
+  /**
+   * Auto-fetch up to `MAX_AUTO_FILL_BATCHES` shards when a filtered view has fewer
+   * than `SPARSE_CATEGORY_MIN_CARDS` cards and more shards remain available.
+   * @private
+   */
+  async _fillSparseCategory() {
+    const catalog = this.experience?.imageCatalog;
+    if (
+      this._autoFillInFlight ||
+      !this.isGalleryOpen ||
+      !catalog?.hasMoreGalleryShards?.() ||
+      !catalog?.loadNextGalleryShard
+    ) {
+      return;
+    }
+
+    if (this._renderedEntryIds.size >= SPARSE_CATEGORY_MIN_CARDS) {
+      return;
+    }
+
+    const token = this._galleryRenderToken;
+    this._autoFillInFlight = true;
+    this._updateGalleryHeaderMeta();
+
+    let batches = 0;
+    try {
+      while (
+        this.isGalleryOpen &&
+        this._galleryRenderToken === token &&
+        this._renderedEntryIds.size < SPARSE_CATEGORY_MIN_CARDS &&
+        catalog.hasMoreGalleryShards() &&
+        batches < MAX_AUTO_FILL_BATCHES
+      ) {
+        batches += 1;
+        const result = await catalog.loadNextGalleryShard();
+        if (!this.isGalleryOpen || this._galleryRenderToken !== token) {
+          break;
+        }
+        this._renderGalleryFilters();
+        this._appendMatchingGalleryCards();
+        this._updateGalleryHeaderMeta();
+        if (!result?.hasMore) {
+          break;
+        }
+      }
+    } catch {
+      // Ignore transient network errors during background category fill.
+    } finally {
+      this._autoFillInFlight = false;
+      if (this.isGalleryOpen) {
+        this._updateGalleryHeaderMeta();
+      }
+    }
+  }
+
+  /**
+   * Load all remaining manifest shards whenever the gallery is opened so the grid
+   * view and category pills show the complete dataset instead of only one shard.
+   * @private
+   */
+  async _loadAllRemainingGalleryShards() {
+    const catalog = this.experience?.imageCatalog;
+    if (
+      this._autoFillInFlight ||
+      !this.isGalleryOpen ||
+      !catalog?.hasMoreGalleryShards?.()
+    ) {
+      return;
+    }
+
+    if (typeof catalog.loadAllGalleryShards !== 'function') {
+      await this._fillSparseCategory();
+      return;
+    }
+
+    const token = this._galleryRenderToken;
+    this._autoFillInFlight = true;
+    this._updateGalleryHeaderMeta();
+
+    try {
+      await catalog.loadAllGalleryShards();
+    } catch {
+      // Ignore transient network errors; scroll/manual retry can still load shards.
+    } finally {
+      this._autoFillInFlight = false;
+      if (this.isGalleryOpen) {
+        this._renderGalleryFilters();
+        this._appendMatchingGalleryCards();
+        this._updateGalleryHeaderMeta();
+      }
+    }
+  }
+
+  /**
+   * Reset and render the gallery once the initial remote/local manifest replaces
+   * fallback entries, then fetch any remaining shards.
+   * @private
+   */
+  _handleCatalogReady() {
+    if (!this.isGalleryOpen) {
+      return;
+    }
+    this._renderGalleryFilters();
+    this._resetAndRenderGalleryGrid();
+    this._updateGalleryHeaderMeta();
+    this._loadAllRemainingGalleryShards();
+  }
+
+  /**
+   * Sync filters, appended cards, and header counts whenever catalog shards arrive.
+   * @private
+   */
+  _handleCatalogUpdate() {
+    if (!this.isGalleryOpen) {
+      return;
+    }
+    this._renderGalleryFilters();
+    this._appendMatchingGalleryCards();
+    this._updateGalleryHeaderMeta();
   }
 
   /**
@@ -231,24 +856,46 @@ export default class OverlayUI {
     }
   }
 
-  _clearTimers() {
+  _clearModalTimers() {
     if (this._hideTimerId !== null) {
       clearTimeout(this._hideTimerId);
       this._hideTimerId = null;
     }
-    if (this._openRafId !== null) {
-      cancelAnimationFrame(this._openRafId);
-      this._openRafId = null;
+    cancelScheduledFrame(this._openFrameHandle);
+    this._openFrameHandle = null;
+  }
+
+  _clearGalleryTimers() {
+    if (this._galleryHideTimerId !== null) {
+      clearTimeout(this._galleryHideTimerId);
+      this._galleryHideTimerId = null;
     }
+    cancelScheduledFrame(this._galleryOpenFrameHandle);
+    this._galleryOpenFrameHandle = null;
   }
 
   /**
-   * Clean up event listeners, timers, and child UI controls.
+   * Clean up event listeners, timers, catalog subscriptions, and child UI controls.
    */
   destroy() {
-    this._clearTimers();
+    this._clearModalTimers();
+    this._clearGalleryTimers();
+    this._galleryRenderToken += 1;
+
     this.modalBackdrop?.removeEventListener('click', this._onBackdropClick);
-    window.removeEventListener('keydown', this._onKeyDown);
+    this.modalCloseButton?.removeEventListener('click', this._onModalCloseClick);
+    this.galleryTrigger?.removeEventListener('click', this._onGalleryTriggerClick);
+    this.galleryCloseButton?.removeEventListener('click', this._onGalleryCloseClick);
+    this.galleryScroll?.removeEventListener('scroll', this._onGalleryScroll);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._onKeyDown);
+    }
+
+    this.experience?.imageCatalog?.off?.('catalog:ready', this._onCatalogReady);
+    this.experience?.imageCatalog?.off?.('catalog:updated', this._onCatalogUpdate);
+
+    this._renderedEntryIds.clear();
+    this._fallbackDataUrlCache.clear();
 
     this.qualityControl?.destroy?.();
     this.qualityControl = null;

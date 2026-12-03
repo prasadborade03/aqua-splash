@@ -651,6 +651,7 @@ export default class FloatingCards {
       this._inspecting ||
       this._flipAnimator.isActive() ||
       this.experience.isInspecting ||
+      this.experience.isGalleryOpen ||
       this.experience.isStarted === false
     ) {
       return;
@@ -710,6 +711,16 @@ export default class FloatingCards {
     }
     this._cursorIsPointer = isPointer;
     this.canvas.style.cursor = isPointer ? 'pointer' : '';
+  }
+
+  /**
+   * Clears active pointer hover highlights and resets the canvas pointer cursor.
+   */
+  clearHover() {
+    for (let i = 0; i < this._allCards.length; i++) {
+      this._allCards[i].hovered = false;
+    }
+    this._setCursorPointer(false);
   }
 
   /**
@@ -1616,11 +1627,12 @@ export default class FloatingCards {
     // 7. Emit & step minimal anime-style foam & sparkles from visible/nearby floating cards.
     this._cardWakeParticles?.update(delta, elapsed, cards, boatX, boatZ);
 
-    // 8. Raycast against visible cards when not inspecting.
+    // 8. Raycast against visible cards when not inspecting or browsing the gallery.
     let hoveredAny = false;
     if (
       !this._inspecting &&
       !this._flipAnimator.isActive() &&
+      !this.experience.isGalleryOpen &&
       this._pointerActive &&
       camera &&
       this._visibleMeshes.length > 0

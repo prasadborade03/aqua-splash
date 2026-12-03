@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const DEFAULT_SHARD_SIZE = 500;
@@ -544,6 +544,16 @@ export function createDatasetStorage(config = {}) {
       shards.map((shard) =>
         writeJsonFile(path.join(outDir, shard.key), shard.records, false)
       )
+    );
+
+    // Remove stale higher-index shard files if shard count shrank after trimming.
+    const shardsDir = path.join(outDir, 'shards');
+    const activeKeys = new Set(shards.map((s) => path.basename(s.key)));
+    const existingShardFiles = await readdir(shardsDir).catch(() => []);
+    await Promise.all(
+      existingShardFiles
+        .filter((name) => /^shard-\d+\.json$/i.test(name) && !activeKeys.has(name))
+        .map((name) => rm(path.join(shardsDir, name), { force: true }))
     );
 
     const manifest = buildManifest(shards, {

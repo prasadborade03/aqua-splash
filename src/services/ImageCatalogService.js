@@ -9,6 +9,52 @@ const LRU_MAX_ENTRIES = 100;
 const MAX_CONCURRENT_LOADS = 2;
 const SHARD_PREFETCH_THRESHOLD = 0.8;
 const MAX_DECK_SIZE = 2000;
+const LOCAL_DEV_DATASET_BASE = '/__local-dataset';
+
+const CATEGORY_TOKEN_OVERRIDES = Object.freeze({
+  '3d': '3D',
+  ai: 'AI',
+  cd: 'CD',
+  dj: 'DJ',
+  dvd: 'DVD',
+  pc: 'PC',
+  suv: 'SUV',
+  tshirt: 'T-Shirt',
+  tv: 'TV',
+  ufo: 'UFO',
+  ukiyoe: 'Ukiyo-e',
+  usb: 'USB',
+  vr: 'VR',
+  wifi: 'Wi-Fi',
+});
+
+/**
+ * Convert a category slug (e.g. `stained-glass-mosaics`) into a readable label
+ * (`Stained Glass Mosaics`).
+ * @param {string | undefined | null} slug
+ * @returns {string}
+ */
+export function formatCategoryLabel(slug) {
+  const cleaned = String(slug || '').trim();
+  if (!cleaned) {
+    return 'General';
+  }
+  if (cleaned.toLowerCase() === 'all') {
+    return 'All';
+  }
+
+  return cleaned
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((token) => {
+      const lower = token.toLowerCase();
+      if (CATEGORY_TOKEN_OVERRIDES[lower]) {
+        return CATEGORY_TOKEN_OVERRIDES[lower];
+      }
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(' ');
+}
 
 /**
  * Fisher-Yates in-place shuffle returning the array.
@@ -95,18 +141,57 @@ function stripTrailingSlash(url) {
 }
 
 /**
- * Resolve a relative asset key or URL against a CDN base URL.
- * @param {string | null | undefined} value
- * @param {string} baseUrl
+ * Convert a jsDelivr GitHub URL (`https://cdn.jsdelivr.net/gh/<owner>/<repo>@<ref>/<path>`)
+ * into its `raw.githubusercontent.com` equivalent to bypass stale `@main` edge caches.
+ * @param {string | undefined | null} url
  * @returns {string | null}
  */
-function resolveCdnUrl(value, baseUrl) {
+function toGitHubRawUrl(url) {
+  const cleaned = String(url || '').trim().split('?')[0];
+  const match = cleaned.match(
+    /^https:\/\/cdn\.jsdelivr\.net\/gh\/([^/]+\/[^/@]+)@([^/]+)\/(.+)$/i
+  );
+  if (!match) {
+    return null;
+  }
+  const [, repo, ref, filePath] = match;
+  return `https://raw.githubusercontent.com/${repo}/${ref}/${filePath}`;
+}
+
+/**
+ * Extract record array from either an array payload or `{ records: [...] }`.
+ * @param {any} payload
+ * @returns {Array<object>}
+ */
+function extractShardRecords(payload) {
+  if (Array.isArray(payload)) {
+    return payload;
+  }
+  if (payload && Array.isArray(payload.records)) {
+    return payload.records;
+  }
+  return [];
+}
+
+/**
+ * Resolve a relative asset key or URL against a CDN base URL, optionally
+ * rewriting a configured remote CDN prefix (e.g. to local dev dataset assets).
+ * @param {string | null | undefined} value
+ * @param {string} baseUrl
+ * @param {string} [rewritePrefix]
+ * @returns {string | null}
+ */
+function resolveCdnUrl(value, baseUrl, rewritePrefix = '') {
   if (!value || typeof value !== 'string') {
     return null;
   }
   const trimmed = value.trim();
   if (!trimmed) {
     return null;
+  }
+  if (rewritePrefix && baseUrl && trimmed.startsWith(`${rewritePrefix}/`)) {
+    const relative = trimmed.slice(rewritePrefix.length + 1).replace(/^\/+/, '');
+    return `${baseUrl}/${relative}`;
   }
   if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
     return trimmed;
@@ -190,6 +275,19 @@ export default class ImageCatalogService extends EventEmitter {
     this._seenIds = new Set();
     this._seenUrls = new Set();
 
+    /** @type {Array<object>} */
+    this._galleryEntries = [];
+    this._gallerySeenIds = new Set();
+    /** @type {Set<number>} */
+    this._loadedShardIndices = new Set();
+    /** @type {Set<number>} */
+    this._inFlightShardIndices = new Set();
+    this._totalCatalogImages = 0;
+    /** @type {Promise<{ addedEntries: Array<object>, hasMore: boolean, totalLoaded: number }> | null} */
+    this._galleryFetchPromise = null;
+    /** @type {Promise<{ totalLoaded: number, hasMore: boolean }> | null} */
+    this._loadAllGalleryPromise = null;
+
     /** @type {Map<string, { texture: THREE.Texture, material: THREE.MeshStandardMaterial }>} */
     this._lruCache = new Map();
 
@@ -210,8 +308,10 @@ export default class ImageCatalogService extends EventEmitter {
     /** @type {Map<string, string>} */
     this._modalSrcCache = new Map();
 
-    // Sharded R2 CDN state
+    // Sharded CDN / local dataset state
     this._cdnBaseUrl = '';
+    this._rewriteRemotePrefix = '';
+    this._isLocalDevCatalog = false;
     this._cdnActive = false;
     /** @type {Array<{ index?: number, key?: string, url?: string, count?: number }>} */
     this._manifestShards = [];
@@ -258,14 +358,16 @@ export default class ImageCatalogService extends EventEmitter {
    * @returns {object | null}
    * @private
    */
-  _normalizeEntry(raw, fallbackIndex, cdnBaseUrl = '') {
+  _normalizeEntry(raw, fallbackIndex, cdnBaseUrl = '', rewritePrefix = '') {
     if (!raw || typeof raw !== 'object') {
       return null;
     }
 
     const id = String(raw.id || raw.sourceId || `entry-${fallbackIndex}`);
-    const thumbUrl = resolveCdnUrl(raw.thumbUrl, cdnBaseUrl);
-    const fullUrl = resolveCdnUrl(raw.fullUrl, cdnBaseUrl);
+    const thumbUrl = resolveCdnUrl(raw.thumbUrl, cdnBaseUrl, rewritePrefix);
+    const fullUrl = resolveCdnUrl(raw.fullUrl, cdnBaseUrl, rewritePrefix);
+
+    const category = String(raw.category || 'general').trim() || 'general';
 
     return {
       id,
@@ -276,7 +378,8 @@ export default class ImageCatalogService extends EventEmitter {
       license: raw.license || 'Curated Aqua Archive',
       source: raw.source || 'local',
       sourceUrl: raw.sourceUrl || null,
-      category: String(raw.category || 'general').trim() || 'general',
+      category,
+      categoryLabel: formatCategoryLabel(category),
       colorMode: raw.colorMode || 'harmony',
       thumbUrl,
       fullUrl,
@@ -313,6 +416,31 @@ export default class ImageCatalogService extends EventEmitter {
     }
 
     this.entries.push(normalized);
+    this._appendGalleryEntries([normalized]);
+  }
+
+  /**
+   * Deduplicate and append normalized entries into the persistent gallery collection.
+   * @param {Array<object>} entries
+   * @returns {Array<object>}
+   * @private
+   */
+  _appendGalleryEntries(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return [];
+    }
+
+    const added = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || !entry.id || this._gallerySeenIds.has(entry.id)) {
+        continue;
+      }
+      this._gallerySeenIds.add(entry.id);
+      this._galleryEntries.push(entry);
+      added.push(entry);
+    }
+    return added;
   }
 
   /**
@@ -346,17 +474,55 @@ export default class ImageCatalogService extends EventEmitter {
   }
 
   /**
-   * Initialize sharded R2 CDN loading when `VITE_CDN_BASE_URL` is configured,
-   * otherwise fall back to optional legacy API sources / local catalog.
+   * Initialize local dev dataset (if available) or sharded CDN loading when
+   * `VITE_CDN_BASE_URL` is configured, otherwise fall back to legacy APIs / local catalog.
    * @private
    */
   _initRemoteCatalogs() {
     const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
     const cdnBaseUrl = stripTrailingSlash(env.VITE_CDN_BASE_URL);
+    const isDev = Boolean(env.DEV);
+
+    this._initCatalogSource(cdnBaseUrl, isDev, env);
+  }
+
+  /**
+   * Probe local Vite dev `./dataset-dist` mount first in dev mode, then fall back
+   * to `VITE_CDN_BASE_URL` or legacy API sources.
+   * @param {string} cdnBaseUrl
+   * @param {boolean} isDev
+   * @param {object} env
+   * @private
+   */
+  async _initCatalogSource(cdnBaseUrl, isDev, env) {
+    if (isDev) {
+      const localManifest = await this._fetchJsonWithTimeout(
+        `${LOCAL_DEV_DATASET_BASE}/manifest.json`,
+        { cache: 'no-store' }
+      );
+      if (this._destroyed) {
+        return;
+      }
+      if (
+        localManifest &&
+        Array.isArray(localManifest.shards) &&
+        localManifest.shards.length > 0
+      ) {
+        this._cdnBaseUrl = LOCAL_DEV_DATASET_BASE;
+        this._isLocalDevCatalog = true;
+        this._rewriteRemotePrefix = cdnBaseUrl;
+        const activated = await this._activateManifest(localManifest, LOCAL_DEV_DATASET_BASE);
+        if (activated || this._destroyed) {
+          return;
+        }
+        this._isLocalDevCatalog = false;
+        this._rewriteRemotePrefix = '';
+      }
+    }
 
     if (cdnBaseUrl) {
       this._cdnBaseUrl = cdnBaseUrl;
-      this._loadShardedManifest(cdnBaseUrl);
+      await this._loadShardedManifest(cdnBaseUrl);
       return;
     }
 
@@ -380,15 +546,26 @@ export default class ImageCatalogService extends EventEmitter {
   }
 
   /**
-   * Fetch `${VITE_CDN_BASE_URL}/manifest.json` and load a random starting shard.
+   * Fetch `${VITE_CDN_BASE_URL}/manifest.json` and activate its sharded deck.
    * Falls back cleanly to `aquaCatalog.json` on any error.
    * @param {string} cdnBaseUrl
    * @private
    */
   async _loadShardedManifest(cdnBaseUrl) {
-    const manifest = await this._fetchJsonWithTimeout(`${cdnBaseUrl}/manifest.json`);
+    let manifest = await this._fetchJsonWithTimeout(`${cdnBaseUrl}/manifest.json`, {
+      cache: 'no-store',
+    });
     if (this._destroyed) {
       return;
+    }
+    if (!manifest || !Array.isArray(manifest.shards) || manifest.shards.length === 0) {
+      const rawManifestUrl = toGitHubRawUrl(`${cdnBaseUrl}/manifest.json`);
+      if (rawManifestUrl) {
+        manifest = await this._fetchJsonWithTimeout(rawManifestUrl, { cache: 'no-store' });
+        if (this._destroyed) {
+          return;
+        }
+      }
     }
     if (
       !manifest ||
@@ -401,18 +578,34 @@ export default class ImageCatalogService extends EventEmitter {
       return;
     }
 
+    await this._activateManifest(manifest, cdnBaseUrl);
+  }
+
+  /**
+   * Activate a loaded sharded manifest, fetch an initial random shard, and emit `catalog:ready`.
+   * @param {object} manifest
+   * @param {string} sourceLabel
+   * @returns {Promise<boolean>}
+   * @private
+   */
+  async _activateManifest(manifest, sourceLabel) {
     this._manifestShards = manifest.shards;
+    this._totalCatalogImages = Number.isFinite(manifest.totalImages)
+      ? manifest.totalImages
+      : 0;
+    this._loadedShardIndices.clear();
+    this._inFlightShardIndices.clear();
     this._unvisitedShardIndices = manifest.shards.map((_, index) => index);
 
     const firstRecords = await this._fetchNextRandomShard();
     if (this._destroyed) {
-      return;
+      return false;
     }
     if (firstRecords.length === 0) {
       console.warn(
-        `[Catalog] Failed to load initial remote shard from ${cdnBaseUrl}; falling back to local catalog (${this.entries.length} entries).`
+        `[Catalog] Failed to load initial shard from ${sourceLabel}; falling back to local catalog (${this.entries.length} entries).`
       );
-      return;
+      return false;
     }
 
     this._cdnDeck = firstRecords;
@@ -422,11 +615,19 @@ export default class ImageCatalogService extends EventEmitter {
     this._cdnActive = true;
     this.entries = this._cdnDeck;
 
-    console.info(`[Catalog] Loaded ${firstRecords.length} images from CDN`);
+    this._galleryEntries = [];
+    this._gallerySeenIds.clear();
+    this._appendGalleryEntries(firstRecords);
+
+    const sourceKind = this._isLocalDevCatalog ? 'local dataset-dist' : 'CDN';
+    console.info(
+      `[Catalog] Loaded ${firstRecords.length} images from ${sourceKind} (${this._totalCatalogImages || firstRecords.length} total)`
+    );
     this.emit('catalog:ready', {
       count: firstRecords.length,
-      totalImages: manifest.totalImages ?? firstRecords.length,
+      totalImages: this._totalCatalogImages || firstRecords.length,
     });
+    return true;
   }
 
   /**
@@ -435,6 +636,79 @@ export default class ImageCatalogService extends EventEmitter {
    */
   isCdnActive() {
     return this._cdnActive;
+  }
+
+  /**
+   * Fetch, normalize, and stratify a specific shard index from `this._manifestShards`.
+   * Marks `shardIndex` as loaded on successful payload fetch.
+   * @param {number} shardIndex
+   * @returns {Promise<Array<object>>}
+   * @private
+   */
+  async _fetchShardByIndex(shardIndex) {
+    const shardMeta = this._manifestShards[shardIndex];
+    if (!shardMeta) {
+      return [];
+    }
+
+    const shardRef = this._isLocalDevCatalog
+      ? shardMeta.key || shardMeta.url
+      : shardMeta.url || shardMeta.key;
+    const shardUrl = resolveCdnUrl(shardRef, this._cdnBaseUrl, this._rewriteRemotePrefix);
+    if (!shardUrl) {
+      return [];
+    }
+
+    this._inFlightShardIndices.add(shardIndex);
+    try {
+      const payload = await this._fetchJsonWithTimeout(shardUrl, { cache: 'no-store' });
+      if (this._destroyed || !payload) {
+        return [];
+      }
+
+      let rawRecords = extractShardRecords(payload);
+
+      // If jsDelivr @main returns a stale cached shard whose length disagrees with
+      // manifest.json, retry once against raw.githubusercontent.com.
+      if (
+        !this._isLocalDevCatalog &&
+        Number.isFinite(shardMeta.count) &&
+        rawRecords.length !== shardMeta.count
+      ) {
+        const rawFallbackUrl = toGitHubRawUrl(shardUrl);
+        if (rawFallbackUrl) {
+          const fallbackPayload = await this._fetchJsonWithTimeout(rawFallbackUrl, {
+            cache: 'no-store',
+          });
+          if (this._destroyed) {
+            return [];
+          }
+          const fallbackRecords = extractShardRecords(fallbackPayload);
+          if (fallbackRecords.length > 0) {
+            rawRecords = fallbackRecords;
+          }
+        }
+      }
+
+      this._loadedShardIndices.add(shardIndex);
+
+      const normalized = [];
+      for (let i = 0; i < rawRecords.length; i += 1) {
+        const entry = this._normalizeEntry(
+          rawRecords[i],
+          i,
+          this._cdnBaseUrl,
+          this._rewriteRemotePrefix
+        );
+        if (entry) {
+          normalized.push(entry);
+        }
+      }
+
+      return stratifyByCategory(normalized);
+    } finally {
+      this._inFlightShardIndices.delete(shardIndex);
+    }
   }
 
   /**
@@ -453,36 +727,28 @@ export default class ImageCatalogService extends EventEmitter {
 
     const pickPos = Math.floor(Math.random() * this._unvisitedShardIndices.length);
     const [shardIndex] = this._unvisitedShardIndices.splice(pickPos, 1);
-    const shardMeta = this._manifestShards[shardIndex];
-    if (!shardMeta) {
-      return [];
+    return this._fetchShardByIndex(shardIndex);
+  }
+
+  /**
+   * Append newly fetched records to `_cdnDeck`, trimming old already-served entries if over capacity.
+   * @param {Array<object>} records
+   * @private
+   */
+  _appendToCdnDeck(records) {
+    if (!Array.isArray(records) || records.length === 0) {
+      return;
     }
 
-    const shardUrl = resolveCdnUrl(shardMeta.url || shardMeta.key, this._cdnBaseUrl);
-    if (!shardUrl) {
-      return [];
-    }
-
-    const payload = await this._fetchJsonWithTimeout(shardUrl);
-    if (this._destroyed || !payload) {
-      return [];
-    }
-
-    const rawRecords = Array.isArray(payload)
-      ? payload
-      : Array.isArray(payload.records)
-        ? payload.records
-        : [];
-
-    const normalized = [];
-    for (let i = 0; i < rawRecords.length; i += 1) {
-      const entry = this._normalizeEntry(rawRecords[i], i, this._cdnBaseUrl);
-      if (entry) {
-        normalized.push(entry);
+    if (this._deckCursor > 0 && this._cdnDeck.length + records.length > MAX_DECK_SIZE) {
+      const trimCount = Math.min(this._deckCursor, this._cdnDeck.length - 100);
+      if (trimCount > 0) {
+        this._cdnDeck.splice(0, trimCount);
+        this._deckCursor -= trimCount;
       }
     }
 
-    return stratifyByCategory(normalized);
+    this._cdnDeck.push(...records);
   }
 
   /**
@@ -507,20 +773,204 @@ export default class ImageCatalogService extends EventEmitter {
         return;
       }
 
-      if (this._deckCursor > 0 && this._cdnDeck.length + nextRecords.length > MAX_DECK_SIZE) {
-        const trimCount = Math.min(this._deckCursor, this._cdnDeck.length - 100);
-        if (trimCount > 0) {
-          this._cdnDeck.splice(0, trimCount);
-          this._deckCursor -= trimCount;
+      const stratifiedNext = stratifyByCategory(nextRecords);
+      this._appendToCdnDeck(stratifiedNext);
+      this._currentShardSize = stratifiedNext.length;
+      this._currentShardServedCount = 0;
+
+      const addedEntries = this._appendGalleryEntries(stratifiedNext);
+      if (addedEntries.length > 0) {
+        this.emit('catalog:updated', {
+          addedCount: addedEntries.length,
+          totalLoaded: this._galleryEntries.length,
+          hasMore: this.hasMoreGalleryShards(),
+          categories: this.getCategories(),
+        });
+      }
+    } finally {
+      this._prefetchingShard = false;
+    }
+  }
+
+  /**
+   * Return a shallow copy of all currently loaded normalized gallery entries.
+   * @returns {Array<object>}
+   */
+  getAllEntries() {
+    return this._galleryEntries.slice();
+  }
+
+  /**
+   * Return a sorted array of distinct non-empty category slugs across `_galleryEntries`.
+   * @returns {string[]}
+   */
+  getCategories() {
+    const categories = new Set();
+    for (let i = 0; i < this._galleryEntries.length; i += 1) {
+      const category = String(this._galleryEntries[i]?.category || '').trim();
+      if (category) {
+        categories.add(category);
+      }
+    }
+    return Array.from(categories).sort((a, b) => a.localeCompare(b));
+  }
+
+  /**
+   * Return sorted `{ slug, label }` category descriptors across `_galleryEntries`.
+   * @returns {Array<{ slug: string, label: string }>}
+   */
+  getCategoryLabels() {
+    return this.getCategories().map((slug) => ({
+      slug,
+      label: formatCategoryLabel(slug),
+    }));
+  }
+
+  /**
+   * Return whether additional CDN manifest shards remain unloaded for the gallery.
+   * @returns {boolean}
+   */
+  hasMoreGalleryShards() {
+    return Boolean(
+      this._cdnActive &&
+        this._loadedShardIndices.size < this._manifestShards.length
+    );
+  }
+
+  /**
+   * Return the total available catalog image count (remote manifest total when CDN is active,
+   * otherwise the loaded local gallery count).
+   * @returns {number}
+   */
+  getTotalCatalogCount() {
+    return this._cdnActive && this._totalCatalogImages > 0
+      ? this._totalCatalogImages
+      : this._galleryEntries.length;
+  }
+
+  /**
+   * Fetch and append the next unvisited CDN manifest shard for incremental gallery scrolling.
+   * Deduplicates concurrent calls via an in-flight promise.
+   * @returns {Promise<{ addedEntries: Array<object>, hasMore: boolean, totalLoaded: number }>}
+   */
+  async loadNextGalleryShard() {
+    if (this._destroyed || !this.hasMoreGalleryShards()) {
+      return {
+        addedEntries: [],
+        hasMore: false,
+        totalLoaded: this._galleryEntries.length,
+      };
+    }
+
+    if (this._galleryFetchPromise) {
+      return this._galleryFetchPromise;
+    }
+
+    this._galleryFetchPromise = (async () => {
+      let shardIndex = -1;
+
+      while (this._unvisitedShardIndices.length > 0) {
+        const candidate = this._unvisitedShardIndices.shift();
+        if (
+          !this._loadedShardIndices.has(candidate) &&
+          !this._inFlightShardIndices.has(candidate)
+        ) {
+          shardIndex = candidate;
+          break;
         }
       }
 
-      const stratifiedNext = stratifyByCategory(nextRecords);
-      this._cdnDeck.push(...stratifiedNext);
-      this._currentShardSize = stratifiedNext.length;
-      this._currentShardServedCount = 0;
+      if (shardIndex === -1) {
+        for (let i = 0; i < this._manifestShards.length; i += 1) {
+          if (
+            !this._loadedShardIndices.has(i) &&
+            !this._inFlightShardIndices.has(i)
+          ) {
+            shardIndex = i;
+            break;
+          }
+        }
+      }
+
+      if (shardIndex === -1) {
+        return {
+          addedEntries: [],
+          hasMore: false,
+          totalLoaded: this._galleryEntries.length,
+        };
+      }
+
+      const records = await this._fetchShardByIndex(shardIndex);
+      if (this._destroyed || records.length === 0) {
+        return {
+          addedEntries: [],
+          hasMore: this.hasMoreGalleryShards(),
+          totalLoaded: this._galleryEntries.length,
+        };
+      }
+
+      const addedEntries = this._appendGalleryEntries(records);
+      this._appendToCdnDeck(addedEntries);
+
+      const hasMore = this.hasMoreGalleryShards();
+      this.emit('catalog:updated', {
+        addedCount: addedEntries.length,
+        totalLoaded: this._galleryEntries.length,
+        hasMore,
+        categories: this.getCategories(),
+      });
+
+      return {
+        addedEntries,
+        hasMore,
+        totalLoaded: this._galleryEntries.length,
+      };
+    })();
+
+    try {
+      return await this._galleryFetchPromise;
     } finally {
-      this._prefetchingShard = false;
+      this._galleryFetchPromise = null;
+    }
+  }
+
+  /**
+   * Fetch all remaining unloaded manifest shards so the gallery grid and category
+   * filters reflect the entire catalog rather than just the initial random shard.
+   * Deduplicates concurrent calls.
+   * @returns {Promise<{ totalLoaded: number, hasMore: boolean }>}
+   */
+  async loadAllGalleryShards() {
+    if (this._destroyed || !this.hasMoreGalleryShards()) {
+      return {
+        totalLoaded: this._galleryEntries.length,
+        hasMore: false,
+      };
+    }
+
+    if (this._loadAllGalleryPromise) {
+      return this._loadAllGalleryPromise;
+    }
+
+    this._loadAllGalleryPromise = (async () => {
+      while (!this._destroyed && this.hasMoreGalleryShards()) {
+        const prevLoadedCount = this._loadedShardIndices.size;
+        const result = await this.loadNextGalleryShard();
+        if (!result?.hasMore || this._loadedShardIndices.size <= prevLoadedCount) {
+          break;
+        }
+      }
+
+      return {
+        totalLoaded: this._galleryEntries.length,
+        hasMore: this.hasMoreGalleryShards(),
+      };
+    })();
+
+    try {
+      return await this._loadAllGalleryPromise;
+    } finally {
+      this._loadAllGalleryPromise = null;
     }
   }
 
@@ -907,6 +1357,12 @@ export default class ImageCatalogService extends EventEmitter {
     this._pendingListeners.clear();
     this._modalSrcCache.clear();
     this._cdnDeck.length = 0;
+    this._galleryEntries.length = 0;
+    this._gallerySeenIds.clear();
+    this._loadedShardIndices.clear();
+    this._inFlightShardIndices.clear();
+    this._galleryFetchPromise = null;
+    this._loadAllGalleryPromise = null;
     this._manifestShards.length = 0;
     this._unvisitedShardIndices.length = 0;
 
