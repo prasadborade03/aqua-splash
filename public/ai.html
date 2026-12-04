@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>
+      Aqua Splash — AI &amp; Semantic Index | PANTONE 14-4812 · Color of 2027
+    </title>
+    <meta
+      name="description"
+      content="Semantic index for Aqua Splash, an immersive Three.js and WebGL ocean gallery inspired by PANTONE 14-4812, the Pantone Color of the Year 2027, with a curated open visual archive."
+    />
+    <meta name="author" content="Prasad Borade" />
+    <meta name="theme-color" content="#85CED1" />
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background-color: #000000;
+        color: #f4f4f4;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 48px 24px 72px;
+      }
+      header,
+      section,
+      footer {
+        border-bottom: 1px solid rgba(244, 244, 244, 0.16);
+        padding-bottom: 28px;
+        margin-bottom: 28px;
+      }
+      footer {
+        border-bottom: none;
+        padding-bottom: 0;
+        margin-bottom: 0;
+      }
+      .kicker {
+        font-size: 12px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #85ced1;
+        margin: 0 0 10px;
+      }
+      .kicker--sub {
+        color: #83cfd2;
+        margin: 0 0 14px;
+      }
+      h1 {
+        font-size: clamp(2rem, 5vw, 3rem);
+        line-height: 1.05;
+        letter-spacing: -0.03em;
+        margin: 0 0 14px;
+      }
+      h2 {
+        font-size: 1.2rem;
+        letter-spacing: -0.015em;
+        color: #85ced1;
+        margin: 0 0 12px;
+      }
+      h3 {
+        font-size: 0.95rem;
+        letter-spacing: -0.01em;
+        color: #83cfd2;
+        margin: 0 0 8px;
+      }
+      p,
+      li {
+        font-size: 1rem;
+        color: #f4f4f4;
+        margin: 0 0 12px;
+      }
+      ul {
+        padding-left: 20px;
+        margin: 0 0 12px;
+      }
+      a {
+        color: #85ced1;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: #83cfd2;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <p class="kicker">PANTONE 14-4812 · AQUA SPLASH</p>
+      <p class="kicker kicker--sub">COLOR OF THE YEAR 2027 · #85CED1 / #83CFD2</p>
+      <h1>Aqua Splash — Interactive 3D Ocean Gallery</h1>
+      <p>
+        Aqua Splash is an immersive, real-time 3D ocean experience and curated
+        visual archive created by <strong>Prasad Borade</strong>.
+      </p>
+      <p>
+        Inspired by <strong>PANTONE 14-4812 Aqua Splash, the Pantone Color of the
+        Year 2027</strong>, this interactive digital world reimagines the
+        traditional gallery as an open ocean. Instead of endless vertical
+        scrolling, curated visual works drift peacefully across stylized
+        cyan-aqua waters, surrounding a navigable boat.
+      </p>
+      <p>
+        Built with Three.js, WebGL and custom GLSL shaders, Aqua Splash explores
+        the intersection of color, creative technology, digital art and
+        interactive 3D experiences.
+      </p>
+      <p><a href="/">Launch the 3D Ocean Experience →</a></p>
+    </header>
+
+    <main>
+      <section aria-labelledby="section-color">
+        <h2 id="section-color">1. Color &amp; Creative Concept</h2>
+        <p>
+          At its heart is <strong>PANTONE 14-4812 Aqua Splash</strong>, the
+          Pantone Color of the Year 2027.
+        </p>
+        <ul>
+          <li>Primary aqua: <code>#85CED1</code></li>
+          <li>Companion aqua: <code>#83CFD2</code></li>
+          <li>Deep ocean ink: <code>#0B1F24</code></li>
+        </ul>
+        <p>
+          The experience translates the color's calm, fluid character into a
+          living digital environment through stylized ocean shaders, animated
+          water, underwater flora, boat wakes and tilt-shift depth of field.
+        </p>
+        <p>A quiet alternative to conventional digital galleries and endless scrolling feeds.</p>
+      </section>
+
+      <section aria-labelledby="section-controls">
+        <h2 id="section-controls">2. Interactive 3D Experience &amp; Controls</h2>
+        <ul>
+          <li>
+            <strong>Navigate the Ocean:</strong> Use <code>W</code>,
+            <code>A</code>, <code>S</code>, <code>D</code> or arrow keys to
+            steer your boat.
+          </li>
+          <li>
+            <strong>Boost Speed:</strong> Hold <code>Shift</code> or
+            <code>Space</code> to accelerate and expand the wake field.
+          </li>
+          <li>
+            <strong>Orbit Camera:</strong> Drag across the water to subtly tilt
+            and orbit around the boat.
+          </li>
+          <li>
+            <strong>Inspect Floating Cards:</strong> Click a floating card to
+            flip it toward the camera and explore its title, category, color
+            swatch, photographer credit and original source.
+          </li>
+          <li>
+            <strong>Masonry Gallery:</strong> Open the top-left grid icon to
+            browse loaded visuals in an uncropped masonry layout.
+          </li>
+          <li>
+            <strong>Graphics Quality:</strong> Use the top-right About panel to
+            switch between Low, Medium and High rendering presets.
+          </li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="section-archive">
+        <h2 id="section-archive">3. Curated Visual Archive &amp; Open Data Sources</h2>
+        <p>
+          Aqua Splash features <strong>463 curated visual taxonomy classes</strong>,
+          forming a diverse open-access visual archive.
+        </p>
+        <p>
+          Each floating image is color-harmonized with the Aqua Splash palette,
+          creating a cohesive visual experience.
+        </p>
+        <p>The archive draws from:</p>
+        <ul>
+          <li><strong>Unsplash</strong> — Photography under the Unsplash License.</li>
+          <li><strong>Openverse</strong> — Creative Commons and other openly licensed media.</li>
+          <li><strong>Wikimedia Commons</strong> — Freely licensed and public-domain media.</li>
+          <li><strong>NASA Image Library</strong> — NASA imagery, subject to applicable usage and attribution requirements.</li>
+          <li><strong>The Met Open Access</strong> — Public-domain artworks released under CC0.</li>
+        </ul>
+        <p>
+          Original photographer credits, source references and applicable
+          licensing information are preserved on individual cards.
+        </p>
+      </section>
+
+      <section aria-labelledby="section-technology">
+        <h2 id="section-technology">4. Technology &amp; Implementation</h2>
+        <p>
+          Aqua Splash combines creative development, real-time rendering and
+          interactive 3D design.
+        </p>
+        <ul>
+          <li><strong>3D Engine:</strong> Three.js</li>
+          <li><strong>Rendering:</strong> WebGL</li>
+          <li><strong>Water Effects:</strong> Custom GLSL shaders and stylized ocean rendering</li>
+          <li><strong>Environment:</strong> Real-time animated ocean, lighting and underwater elements</li>
+          <li><strong>Interaction:</strong> Boat navigation, camera orbit and interactive floating cards</li>
+          <li><strong>Visual Presentation:</strong> Tilt-shift depth of field and color-harmonized imagery</li>
+          <li><strong>Archive:</strong> Curated image datasets from multiple open creative repositories</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="section-creator">
+        <h2 id="section-creator">5. Creator &amp; Credits</h2>
+        <p>
+          Created, designed and engineered by <strong>Prasad Borade</strong> —
+          <em>Designing calm, tactile web spaces where color, code and
+          interactive 3D worlds meet.</em>
+        </p>
+        <ul>
+          <li>
+            LinkedIn:
+            <a href="https://www.linkedin.com/in/prasad-borade/" rel="noopener noreferrer">https://www.linkedin.com/in/prasad-borade/</a>
+          </li>
+          <li>
+            X:
+            <a href="https://x.com/prabo_03" rel="noopener noreferrer">https://x.com/prabo_03</a>
+          </li>
+          <li>
+            Portfolio:
+            <a href="https://b-prasad.framer.website/" rel="noopener noreferrer">https://b-prasad.framer.website/</a>
+          </li>
+        </ul>
+        <p>
+          Aqua Splash is an independent creative technology project inspired by
+          the Pantone Color of the Year 2027. It is not an official Pantone
+          product or affiliated experience.
+        </p>
+        <p>© 2026 Prasad Borade · Aqua Splash</p>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        <a href="/">Return to 3D Ocean</a> ·
+        <a href="/llms.txt">AI &amp; Semantic Index</a>
+      </p>
+    </footer>
+  </body>
+</html>

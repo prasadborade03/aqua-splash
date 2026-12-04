@@ -1,0 +1,65 @@
+# Aqua Splash
+
+> Aqua Splash is an interactive 3D ocean gallery and immersive WebGL experience inspired by PANTONE 14-4812 Aqua Splash, the Pantone Color of the Year 2027. Created, designed and engineered by Prasad Borade.
+
+Aqua Splash reimagines the traditional digital gallery as a navigable, sunlit 3D ocean. Instead of endless vertical feeds, curated visual artworks and objects float peacefully around an interactive boat.
+
+## Color Identity
+
+- **Pantone Color of the Year:** 2027
+- **Pantone Reference:** PANTONE 14-4812 Aqua Splash
+- **Primary Digital Color:** #85CED1
+- **Companion Aqua:** #83CFD2
+- **Deep Ocean Ink:** #0B1F24
+- **Color Direction:** Tranquil cyan-aqua, coastal clarity and digital serenity.
+
+## Key Pages
+
+- [Interactive 3D Ocean Experience](/): Main Three.js ocean experience, boat navigation, floating visual cards and masonry gallery.
+- [AI & Semantic Index](/ai.html): Project overview, technical details, controls, visual archive and licensing information.
+- [LLMs Documentation](/llms.txt): Machine-readable project summary.
+
+## Experience Highlights
+
+- **Interactive 3D Gallery:** Floating visual cards in a navigable ocean environment.
+- **Real-Time Rendering:** Three.js, WebGL and custom GLSL ocean shaders.
+- **Boat Navigation:** WASD and arrow-key movement, speed boost and camera orbit.
+- **Interactive Objects:** Click-to-inspect floating cards with image credits and source links.
+- **Visual Archive:** 463 curated visual taxonomy classes.
+- **Masonry Gallery:** Uncropped visual browsing and filtering.
+- **Graphics Quality:** Low, Medium and High rendering presets.
+- **Visual Effects:** Stylized water, animated wakes, underwater flora and tilt-shift depth of field.
+
+## Open Archive & Attribution
+
+Visual assets are curated from:
+
+- Unsplash — Unsplash License.
+- Openverse — Creative Commons and other open licenses.
+- Wikimedia Commons — Open and public-domain media.
+- NASA Image Library — NASA imagery, subject to applicable usage requirements.
+- The Metropolitan Museum of Art — Open Access CC0 collection.
+
+Original photographer credits, source references and applicable licensing information are preserved on individual cards.
+
+## Technology Stack
+
+- Three.js
+- WebGL
+- GLSL shaders
+- JavaScript
+- Real-time 3D rendering
+- Interactive web experiences
+- Curated image datasets
+
+## Creator
+
+- **Name:** Prasad Borade
+- **Role:** Creative Technologist
+- **Portfolio:** https://b-prasad.framer.website/
+- **LinkedIn:** https://www.linkedin.com/in/prasad-borade/
+- **X:** https://x.com/prabo_03
+
+Aqua Splash is an independent creative technology project inspired by Pantone Color of the Year 2027. It is not an official Pantone product or affiliated experience.
+
+© 2026 Prasad Borade · Aqua Splash

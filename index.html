@@ -3,11 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Aqua Splash – Pantone Color of the Year 2027 | 3D Ocean Experience</title>
+    <title>
+      Aqua Splash — Interactive 3D Ocean Gallery | Pantone Color of the Year 2027
+    </title>
     <meta
       name="description"
-      content="Discover Aqua Splash, an interactive 3D ocean experience inspired by PANTONE 14-4812, the 2027 Color of the Year. Sail across a dreamy aqua ocean, explore floating photographs and discover a world of visual wonders."
+      content="Explore Aqua Splash, an immersive Three.js and WebGL ocean gallery inspired by PANTONE 14-4812, the Pantone Color of the Year 2027. Navigate a peaceful 3D ocean and discover a curated visual archive."
     />
+    <meta
+      name="keywords"
+      content="Aqua Splash, Pantone Color of the Year 2027, PANTONE 14-4812, interactive 3D gallery, Three.js, WebGL, GLSL, immersive web experience, digital art gallery, creative technology"
+    />
+    <meta name="author" content="Prasad Borade" />
     <meta name="theme-color" content="#85CED1" />
     <link
       rel="icon"
@@ -18,25 +25,235 @@
     <!-- Open Graph -->
     <meta
       property="og:title"
-      content="Aqua Splash – Pantone Color of the Year 2027 | 3D Ocean Experience"
+      content="Aqua Splash — Interactive 3D Ocean Gallery | Pantone Color of the Year 2027"
     />
     <meta
       property="og:description"
-      content="Discover Aqua Splash, an interactive 3D ocean experience inspired by PANTONE 14-4812, the 2027 Color of the Year. Sail across a dreamy aqua ocean, explore floating photographs and discover a world of visual wonders."
+      content="Explore Aqua Splash, an immersive Three.js and WebGL ocean gallery inspired by PANTONE 14-4812, the Pantone Color of the Year 2027. Navigate a peaceful 3D ocean and discover a curated visual archive of 463 visual taxonomy classes."
     />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Aqua Splash" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Aqua Splash — Interactive 3D Ocean Gallery | Pantone Color of the Year 2027"
+    />
+    <meta
+      name="twitter:description"
+      content="Interactive Three.js and WebGL ocean gallery inspired by PANTONE 14-4812 Aqua Splash, the Pantone Color of the Year 2027, curated across 463 visual taxonomy classes."
+    />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "name": "Aqua Splash",
+            "alternateName": "Aqua Splash — Interactive 3D Ocean Gallery",
+            "description": "Interactive Three.js and WebGL ocean gallery inspired by PANTONE 14-4812 Aqua Splash, the Pantone Color of the Year 2027, featuring 463 curated visual taxonomy classes from open creative archives.",
+            "applicationCategory": "MultimediaApplication",
+            "operatingSystem": "Web",
+            "inLanguage": "en",
+            "author": {
+              "@type": "Person",
+              "name": "Prasad Borade",
+              "url": "https://b-prasad.framer.website/",
+              "sameAs": [
+                "https://www.linkedin.com/in/prasad-borade/",
+                "https://x.com/prabo_03",
+                "https://b-prasad.framer.website/"
+              ]
+            },
+            "about": {
+              "@type": "Thing",
+              "name": "PANTONE 14-4812 Aqua Splash (#85CED1)"
+            }
+          },
+          {
+            "@type": "ImageGallery",
+            "name": "Aqua Splash Open Archive",
+            "description": "Curated collection spanning 463 visual taxonomy classes in Aqua Splash (#85CED1 / #83CFD2) tones sourced from Unsplash, Openverse, Wikimedia Commons, NASA Image Library, and The Met Open Access.",
+            "author": {
+              "@type": "Person",
+              "name": "Prasad Borade",
+              "url": "https://b-prasad.framer.website/"
+            },
+            "keywords": [
+              "Aqua Splash",
+              "PANTONE 14-4812",
+              "#85CED1",
+              "Color of 2027",
+              "3D Ocean Gallery",
+              "Three.js",
+              "WebGL",
+              "GLSL",
+              "Immersive Web Experience",
+              "Digital Art Gallery",
+              "Creative Technology",
+              "Open Access Art"
+            ]
+          }
+        ]
+      }
+    </script>
 
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Quicksand:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Instrument+Serif:ital@0;1&family=Inter+Tight:wght@100..900&display=swap"
       rel="stylesheet"
     />
   </head>
   <body>
     <canvas class="webgl"></canvas>
+
+    <!-- Aqua Splash Preloader — instant mount: blurred wordmark + crisp radial spinner -->
+    <div
+      id="aqua-loader"
+      class="aqua-loader"
+      role="status"
+      aria-live="polite"
+      aria-label="Loading the Aqua Splash ocean experience"
+    >
+      <div class="aqua-loader__wordmark" aria-hidden="true">
+        <svg
+          viewBox="0 0 1000 450"
+          width="100%"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="205"
+            text-anchor="middle"
+            font-size="250"
+          >
+            AQUA
+          </text>
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="415"
+            text-anchor="middle"
+            font-size="232"
+          >
+            SPLASH
+          </text>
+        </svg>
+      </div>
+
+      <svg
+        class="aqua-loader__spinner"
+        viewBox="0 0 48 48"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <g class="aqua-loader__spokes">
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(30 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(60 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(90 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(120 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(150 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(180 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(210 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(240 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(270 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(300 24 24)"
+          />
+          <rect
+            class="aqua-loader__spoke"
+            x="22.4"
+            y="4"
+            width="3.2"
+            height="8.6"
+            rx="2.2" transform="rotate(330 24 24)"
+          />
+        </g>
+      </svg>
+    </div>
 
     <main class="overlay" aria-label="Aqua Splash">
       <div class="overlay__top">
@@ -67,53 +284,408 @@
           </svg>
         </button>
 
-        <aside
-          class="pantone-card"
-          aria-label="Pantone Color of the Year 2027: Aqua Splash, PANTONE 14-4812, #85CED1"
-        >
-          <div class="pantone-card__swatch">
-            <span class="pantone-card__swatch-label">
-              Color of<br />the Year<br />2027
-            </span>
-          </div>
-          <div class="pantone-card__body">
-            <p class="pantone-card__name">Aqua Splash</p>
-            <p class="pantone-card__code">
-              PANTONE: 14-4812<br />#85CED1
-            </p>
-          </div>
-        </aside>
-      </div>
+        <div class="overlay__top-right">
+          <aside
+            class="pantone-card"
+            role="button"
+            tabindex="0"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="about-modal"
+            aria-label="Pantone Color of the Year 2027: Aqua Splash, PANTONE 14-4812, #85CED1 — open About"
+          >
+            <div class="pantone-card__swatch">
+              <span class="pantone-card__swatch-label">
+                Color of<br />the Year<br />2027
+              </span>
+            </div>
+            <div class="pantone-card__body">
+              <p class="pantone-card__name">Aqua Splash</p>
+              <p class="pantone-card__code">
+                PANTONE: 14-4812<br />#85CED1
+              </p>
+            </div>
+          </aside>
 
-      <footer class="overlay__footer">
-        <div class="quality-control" role="group" aria-label="Graphics quality">
           <button
             type="button"
-            class="quality-control__btn is-active"
-            data-quality="high"
-            aria-pressed="true"
+            class="about-trigger"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="about-modal"
           >
-            High
-          </button>
-          <button
-            type="button"
-            class="quality-control__btn"
-            data-quality="medium"
-            aria-pressed="false"
-          >
-            Medium
-          </button>
-          <button
-            type="button"
-            class="quality-control__btn"
-            data-quality="low"
-            aria-pressed="false"
-          >
-            Low
+            <svg
+              class="about-trigger__icon"
+              width="18"
+              height="18"
+              viewBox="0 0 18 18"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <circle cx="9" cy="9" r="8" fill="currentColor" />
+              <path
+                d="M9 8v4.4"
+                stroke="#ffffff"
+                stroke-width="1.9"
+                stroke-linecap="round"
+              />
+              <circle cx="9" cy="5.5" r="1.15" fill="#ffffff" />
+            </svg>
+            <span>About</span>
           </button>
         </div>
-      </footer>
+      </div>
     </main>
+
+    <!-- About — Editorial Floating Panel -->
+    <div
+      id="about-modal"
+      class="about-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="about-modal-title"
+      hidden
+    >
+      <div class="about-modal__backdrop"></div>
+      <article class="about-modal__card">
+        <header class="about-modal__header">
+          <div class="about-modal__identity-group">
+            <div class="about-modal__emblem" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" focusable="false">
+                <path
+                  d="M12 3.6v13.2"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                />
+                <path
+                  d="M12 5c4.3 1.6 6.5 5 6.5 9.7-2.8-.3-5-1.5-6.5-3.4V5Z"
+                  fill="currentColor"
+                  fill-opacity="0.22"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M9.1 8.6c-1.9 1.2-3 3.2-3.4 6.1"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linecap="round"
+                  stroke-opacity="0.6"
+                />
+                <path
+                  d="M4 19.2c1.9 0 2.6-1.3 4.6-1.3s2.7 1.3 4.7 1.3 2.7-1.3 4.7-1.3 1.4.5 2 .9"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </div>
+
+            <div class="about-modal__identity">
+              <p class="about-modal__eyebrow">Created by</p>
+              <h2 id="about-modal-title" class="about-modal__name">
+                Prasad Borade
+              </h2>
+              <p class="about-modal__role">Creative Technologist</p>
+            </div>
+          </div>
+
+          <div class="about-modal__actions">
+            <button
+              type="button"
+              class="about-modal__close"
+              aria-label="Close About dialog"
+              title="Close (Esc)"
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 14 14"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M3 3L11 11M11 3L3 11" />
+              </svg>
+            </button>
+
+            <nav class="about-modal__links" aria-label="Creator links">
+              <a
+                class="about-modal__link-pill about-modal__link-pill--icon"
+                href="https://www.linkedin.com/in/prasad-borade/"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="LinkedIn profile"
+                title="LinkedIn"
+              >
+                <svg
+                  class="about-modal__link-icon"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path
+                    d="M20.45 20.45h-3.55v-5.57c0-1.33-.03-3.04-1.85-3.04-1.86 0-2.14 1.45-2.14 2.94v5.67H9.36V9h3.41v1.56h.05c.47-.9 1.63-1.85 3.36-1.85 3.6 0 4.27 2.37 4.27 5.45v6.29ZM5.34 7.43a2.06 2.06 0 1 1 0-4.12 2.06 2.06 0 0 1 0 4.12ZM7.12 20.45H3.56V9h3.56v11.45Z"
+                  />
+                </svg>
+              </a>
+              <a
+                class="about-modal__link-pill about-modal__link-pill--icon about-modal__link-pill--x"
+                href="https://x.com/prabo_03"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="X profile"
+                title="X"
+              >
+                <svg
+                  class="about-modal__link-icon"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path
+                    d="M18.9 2H22l-7.1 8.1L23.3 22h-6.5l-5.1-6.7L5.9 22H2.8l7.6-8.7L1.7 2h6.7l4.6 6.1L18.9 2Zm-1.1 18.1h1.8L7.1 3.8H5.2l12.6 16.3Z"
+                  />
+                </svg>
+              </a>
+              <a
+                class="about-modal__link-pill"
+                href="https://b-prasad.framer.website/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Portfolio"
+              >
+                <svg
+                  class="about-modal__link-icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M3 12h18" />
+                  <path
+                    d="M12 3c2.8 2.6 4.3 5.6 4.3 9S14.8 18.4 12 21c-2.8-2.6-4.3-5.6-4.3-9S9.2 5.6 12 3Z"
+                  />
+                </svg>
+                <span>Portfolio</span>
+                <span class="about-modal__link-arrow" aria-hidden="true">↗</span>
+              </a>
+            </nav>
+          </div>
+        </header>
+
+        <section class="about-modal__section">
+          <h3 class="about-modal__heading">Why Aqua Splash?</h3>
+          <p class="about-modal__copy">
+            Inspired by
+            <button
+              type="button"
+              class="about-modal__hex"
+              data-copy-hex="#85CED1"
+              title="Click to copy #85CED1"
+            >
+              <span class="about-modal__hex-dot" aria-hidden="true"></span>
+              <span class="about-modal__hex-label">Aqua Splash #85CED1</span>
+              <span class="about-modal__hex-hint" role="status" aria-live="polite"
+                >Copied</span
+              >
+            </button>
+            — Colour of the Year 2027. An ocean of calm, where the digital world
+            slows down.
+          </p>
+        </section>
+
+        <section class="about-modal__section">
+          <h3 class="about-modal__heading">Open Archive &amp; Licensing</h3>
+          <p class="about-modal__copy">
+            Every floating card is curated from open creative repositories —
+            <strong>Unsplash</strong>, <strong>Openverse</strong>,
+            <strong>Wikimedia Commons</strong>, <strong>NASA Image Library</strong>,
+            and <strong>The Met Open Access</strong> — under their respective open
+            and public-domain licenses, with direct photographer and source links
+            preserved on every card.
+          </p>
+        </section>
+
+        <div class="about-modal__bento">
+          <section class="about-modal__group" aria-label="Controls">
+            <span class="about-modal__section-label">CONTROLS</span>
+
+            <div class="about-modal__controls">
+              <!-- Top-Left: Sail (WASD + Arrow inverted-T clusters) -->
+              <div class="about-modal__cluster-group">
+                <div class="about-modal__cluster-pair">
+                  <div class="about-modal__cluster" role="group" aria-label="WASD keys">
+                    <kbd class="about-keycap" data-about-key="w" title="W"><span>W</span></kbd>
+                    <div class="about-modal__cluster-row">
+                      <kbd class="about-keycap" data-about-key="a" title="A"><span>A</span></kbd>
+                      <kbd class="about-keycap" data-about-key="s" title="S"><span>S</span></kbd>
+                      <kbd class="about-keycap" data-about-key="d" title="D"><span>D</span></kbd>
+                    </div>
+                  </div>
+
+                  <div class="about-modal__cluster" role="group" aria-label="Arrow keys">
+                    <kbd
+                      class="about-keycap"
+                      data-about-key="arrowup"
+                      aria-label="Up arrow"
+                      ><span>↑</span></kbd
+                    >
+                    <div class="about-modal__cluster-row">
+                      <kbd
+                        class="about-keycap"
+                        data-about-key="arrowleft"
+                        aria-label="Left arrow"
+                        ><span>←</span></kbd
+                      >
+                      <kbd
+                        class="about-keycap"
+                        data-about-key="arrowdown"
+                        aria-label="Down arrow"
+                        ><span>↓</span></kbd
+                      >
+                      <kbd
+                        class="about-keycap"
+                        data-about-key="arrowright"
+                        aria-label="Right arrow"
+                        ><span>→</span></kbd
+                      >
+                    </div>
+                  </div>
+                </div>
+                <span class="about-modal__cluster-label">Sail</span>
+              </div>
+
+              <!-- Top-Right: Boost (Shift + Space) -->
+              <div class="about-modal__cluster-group">
+                <div class="about-modal__cluster-pair">
+                  <div class="about-modal__cluster">
+                    <kbd
+                      class="about-keycap about-keycap--wide"
+                      data-about-key="shift"
+                      title="Shift"
+                      ><span>⇧ Shift</span></kbd
+                    >
+                  </div>
+                  <div class="about-modal__cluster">
+                    <kbd
+                      class="about-keycap about-keycap--wide about-keycap--space"
+                      data-about-key="space"
+                      title="Space"
+                      ><span>Space</span></kbd
+                    >
+                  </div>
+                </div>
+                <span class="about-modal__cluster-label">Boost</span>
+              </div>
+
+              <!-- Bottom-Left: Flip & Inspect -->
+              <div class="about-modal__cluster-group">
+                <div class="about-modal__cluster-pair">
+                  <div class="about-modal__cluster">
+                    <kbd
+                      class="about-keycap about-keycap--wide"
+                      data-about-key="click"
+                    >
+                      <svg
+                        width="11"
+                        height="11"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                        focusable="false"
+                      >
+                        <path d="M4.5 2.5L12.5 8.5L8.7 9.4L10.6 13.4L8.9 14.2L7 10.2L4.5 12.7V2.5Z" />
+                      </svg>
+                      <span>Click Card</span>
+                    </kbd>
+                  </div>
+                </div>
+                <span class="about-modal__cluster-label">Flip &amp; Inspect</span>
+              </div>
+
+              <!-- Bottom-Right: Close -->
+              <div class="about-modal__cluster-group">
+                <div class="about-modal__cluster-pair">
+                  <div class="about-modal__cluster">
+                    <kbd
+                      class="about-keycap about-keycap--esc"
+                      data-about-key="escape"
+                      ><span>Esc</span></kbd
+                    >
+                  </div>
+                </div>
+                <span class="about-modal__cluster-label">Close</span>
+              </div>
+            </div>
+          </section>
+
+          <section
+            class="about-modal__group about-modal__group--quality"
+            aria-labelledby="qualityLabel"
+          >
+            <span id="qualityLabel" class="about-modal__section-label"
+              >GRAPHICS QUALITY</span
+            >
+
+            <div
+              class="quality-control"
+              role="group"
+              aria-labelledby="qualityLabel"
+            >
+              <span class="segmented-thumb" aria-hidden="true"></span>
+              <button
+                type="button"
+                class="quality-control__btn segmented-option"
+                data-quality="low"
+                aria-pressed="false"
+              >
+                Low
+              </button>
+              <button
+                type="button"
+                class="quality-control__btn segmented-option"
+                data-quality="medium"
+                aria-pressed="false"
+              >
+                Medium
+              </button>
+              <button
+                type="button"
+                class="quality-control__btn segmented-option is-active"
+                data-quality="high"
+                aria-pressed="true"
+              >
+                High
+              </button>
+            </div>
+
+            <p class="about-modal__helper">
+              Adjusts ocean shaders, tilt-shift blur, and render resolution.
+            </p>
+          </section>
+        </div>
+
+        <footer class="about-modal__footer">
+          <span class="about-modal__copyright"
+            >© 2026 Prasad Borade · Aqua Splash</span
+          >
+          <a class="about-modal__ai-link" href="/ai.html">AI / Index ↗</a>
+        </footer>
+      </article>
 
     <div
       class="gallery-modal"
@@ -212,6 +784,29 @@
         </div>
       </article>
     </div>
+
+    <!-- Semantic Crawl Summary (zero impact on WebGL rendering) -->
+    <section class="sr-only" aria-label="Aqua Splash Overview">
+      <h2>Aqua Splash — Interactive 3D Ocean Gallery (PANTONE 14-4812 · Color of 2027)</h2>
+      <p>
+        Created by Prasad Borade, Aqua Splash is an interactive Three.js 3D ocean gallery inspired by PANTONE 14-4812 (#85CED1 / #83CFD2). Steer a small boat across sunlit stylized waters surrounded by floating art and photography spanning 463 curated Aqua Splash visual classes.
+      </p>
+      <p>
+        Navigation controls: use WASD or Arrow keys to sail, hold Shift or Space to boost, drag on the ocean to subtly orbit the camera, and click any floating card to flip and inspect it with photographer attribution and open-license links from Unsplash, Openverse, Wikimedia Commons, NASA Image Library, and The Met Open Access. Open the top-left grid button to browse the full masonry gallery, or read the static index at <a href="/ai.html">/ai.html</a>.
+      </p>
+    </section>
+
+    <noscript>
+      <div style="padding:24px;max-width:680px;margin:24px auto;background:#ffffff;color:#111111;font-family:sans-serif;border-radius:16px;">
+        <h1>Aqua Splash — Interactive 3D Ocean Gallery (PANTONE 14-4812)</h1>
+        <p>
+          Aqua Splash is an interactive 3D WebGL ocean gallery created by Prasad Borade around PANTONE 14-4812 (#85CED1), Color of 2027. Sail with WASD or Arrow keys, boost with Shift or Space, and click any floating card across 463 curated Aqua Splash visual classes to inspect artwork and open-license attribution.
+        </p>
+        <p>
+          JavaScript is disabled in your browser. You can read the full text archive overview at <a href="/ai.html">/ai.html</a>.
+        </p>
+      </div>
+    </noscript>
 
     <script type="module" src="/src/main.js"></script>
   </body>

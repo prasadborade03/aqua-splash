@@ -1,12 +1,8 @@
 import QualityControl from './QualityControl.js';
-import AdminDatasetModal, {
-  hasAdminQueryFlag,
-  isDevEnvironment,
-} from './AdminDatasetModal.js';
 import { renderHighResCardDataUrl } from '../experience/world/cards/ProceduralCardTextures.js';
 import { formatCategoryLabel } from '../services/ImageCatalogService.js';
 
-const MODAL_TRANSITION_MS = 260;
+const MODAL_TRANSITION_MS = 280;
 const SCROLL_LOAD_THRESHOLD_PX = 520;
 const SPARSE_CATEGORY_MIN_CARDS = 12;
 const MAX_AUTO_FILL_BATCHES = 6;
@@ -49,6 +45,18 @@ function sanitizeHttpUrl(rawUrl) {
 }
 
 /**
+ * Format descriptive image alt text required for SEO & accessibility.
+ * @param {string | undefined | null} title
+ * @param {string | undefined | null} category
+ * @returns {string}
+ */
+function formatArtworkAlt(title, category) {
+  const titleText = String(title || 'Aqua Splash artwork').trim() || 'Aqua Splash artwork';
+  const categoryText = String(category || '').trim() || 'Aqua Archive';
+  return `${titleText} — ${categoryText} curated in Aqua Splash (#85CED1)`;
+}
+
+/**
  * Check whether the user prefers reduced motion.
  * @returns {boolean}
  */
@@ -85,8 +93,9 @@ function cancelScheduledFrame(handle) {
 }
 
 /**
- * Coordinates the Aqua Splash HTML overlay HUD, quality preset control,
- * full-screen Pinterest-style gallery modal, and 2D/3D card inspection views.
+ * Coordinates the Aqua Splash HTML overlay HUD, About & Graphics Quality card,
+ * full-screen Pinterest-style gallery modal, 2D/3D card inspection views, and
+ * strict localhost-dev-only Admin Dataset Manager.
  */
 export default class OverlayUI {
   /**
@@ -119,6 +128,18 @@ export default class OverlayUI {
     this.galleryMasonry = document.querySelector('.gallery-modal__masonry');
     this.galleryStatus = document.querySelector('.gallery-modal__status');
 
+    // About pill & single scrollable card modal elements
+    this.aboutTrigger = document.querySelector('.about-trigger');
+    this.aboutModal = document.querySelector('.about-modal');
+    this.aboutBackdrop = document.querySelector('.about-modal__backdrop');
+    this.aboutCloseButton = document.querySelector('.about-modal__close');
+    this.aboutCard = document.querySelector('.about-modal__card');
+    this.aboutHexCopy = document.querySelector('.about-modal__hex');
+    this.aboutKeycaps = Array.from(
+      document.querySelectorAll('[data-about-key]')
+    );
+    this.pantoneTrigger = document.querySelector('.pantone-card');
+
     this.isModalOpen = false;
     this._isGalleryDetail = false;
     this._hideTimerId = null;
@@ -135,12 +156,26 @@ export default class OverlayUI {
     this._galleryOpenFrameHandle = null;
     this._fallbackDataUrlCache = new Map();
 
+    this.isAboutOpen = false;
+    this._aboutHideTimerId = null;
+    this._aboutOpenFrameHandle = null;
+    this._aboutHexTimerId = null;
+    this._destroyed = false;
+
     this._onBackdropClick = this._handleBackdropClick.bind(this);
     this._onModalCloseClick = this._handleModalCloseClick.bind(this);
     this._onKeyDown = this._handleKeyDown.bind(this);
     this._onGalleryTriggerClick = this._handleGalleryTriggerClick.bind(this);
     this._onGalleryCloseClick = this._handleGalleryCloseClick.bind(this);
     this._onGalleryScroll = this._handleGalleryScroll.bind(this);
+    this._onAboutTriggerClick = this._handleAboutTriggerClick.bind(this);
+    this._onAboutBackdropClick = this._handleAboutBackdropClick.bind(this);
+    this._onAboutCloseClick = this._handleAboutCloseClick.bind(this);
+    this._onPantoneTriggerKeyDown = this._handlePantoneTriggerKeyDown.bind(this);
+    this._onAboutHexCopyClick = this._handleAboutHexCopyClick.bind(this);
+    this._onAboutKeyPress = this._handleAboutKeyPress.bind(this);
+    this._onAboutKeyRelease = this._handleAboutKeyRelease.bind(this);
+    this._onAboutKeycapClick = this._handleAboutKeycapClick.bind(this);
     this._onCatalogReady = this._handleCatalogReady.bind(this);
     this._onCatalogUpdate = this._handleCatalogUpdate.bind(this);
 
@@ -151,49 +186,148 @@ export default class OverlayUI {
     this.galleryScroll?.addEventListener('scroll', this._onGalleryScroll, {
       passive: true,
     });
+    this.aboutTrigger?.addEventListener('click', this._onAboutTriggerClick);
+    this.aboutBackdrop?.addEventListener('click', this._onAboutBackdropClick);
+    this.aboutCloseButton?.addEventListener('click', this._onAboutCloseClick);
+    this.pantoneTrigger?.addEventListener('click', this._onAboutTriggerClick);
+    this.pantoneTrigger?.addEventListener(
+      'keydown',
+      this._onPantoneTriggerKeyDown
+    );
+    this.aboutHexCopy?.addEventListener('click', this._onAboutHexCopyClick);
+    for (const cap of this.aboutKeycaps) {
+      cap.addEventListener('click', this._onAboutKeycapClick);
+    }
+
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keydown', this._onAboutKeyPress);
+      window.addEventListener('keyup', this._onAboutKeyRelease);
     }
 
     this.experience?.imageCatalog?.on?.('catalog:ready', this._onCatalogReady);
     this.experience?.imageCatalog?.on?.('catalog:updated', this._onCatalogUpdate);
 
-    // Admin Dataset Manager: exposed via HUD pill in DEV, or via ?admin=1 in any build.
-    const isDev = isDevEnvironment();
-    const isAdminQuery = hasAdminQueryFlag();
-    this.adminModal =
-      isDev || isAdminQuery ? new AdminDatasetModal(experience) : null;
+    // Strict local-only Admin isolation: Vite dead-code eliminates this block in production builds.
+    this.adminModal = null;
     this.adminTrigger = null;
     this._adminTopActionsWrap = null;
-    this._onAdminTriggerClick = () => {
-      this.adminModal?.open?.();
-    };
+    this._onAdminTriggerClick = null;
 
-    if (isDev && this.galleryTrigger && typeof document !== 'undefined') {
-      const parent = this.galleryTrigger.parentElement;
-      const adminBtn = document.createElement('button');
-      adminBtn.type = 'button';
-      adminBtn.className = 'admin-trigger';
-      adminBtn.textContent = 'Admin';
-      adminBtn.title = 'Open Admin Dataset Manager';
-      adminBtn.setAttribute('aria-label', 'Open Admin Dataset Manager');
-      adminBtn.addEventListener('click', this._onAdminTriggerClick);
+    if (
+      import.meta.env.DEV &&
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1')
+    ) {
+      const isAdminQuery =
+        new URLSearchParams(window.location.search).get('admin') === '1';
+      let adminModalPromise = null;
+      const loadAdminModal = () => {
+        if (!adminModalPromise) {
+          adminModalPromise = import('./AdminDatasetModal.js').then(
+            ({ default: AdminDatasetModal }) => {
+              if (this._destroyed) return null;
+              this.adminModal = new AdminDatasetModal(this.experience);
+              return this.adminModal;
+            }
+          );
+        }
+        return adminModalPromise;
+      };
 
-      if (parent) {
-        const actionsWrap = document.createElement('div');
-        actionsWrap.className = 'overlay__top-actions';
-        parent.insertBefore(actionsWrap, this.galleryTrigger);
-        actionsWrap.append(this.galleryTrigger, adminBtn);
-        this._adminTopActionsWrap = actionsWrap;
+      this._onAdminTriggerClick = async () => {
+        const modal = await loadAdminModal();
+        modal?.open?.();
+      };
+
+      if (this.galleryTrigger && typeof document !== 'undefined') {
+        const parent = this.galleryTrigger.parentElement;
+        const adminBtn = document.createElement('button');
+        adminBtn.type = 'button';
+        adminBtn.className = 'admin-trigger';
+        adminBtn.textContent = 'Admin';
+        adminBtn.title = 'Open Admin Dataset Manager';
+        adminBtn.setAttribute('aria-label', 'Open Admin Dataset Manager');
+        adminBtn.addEventListener('click', this._onAdminTriggerClick);
+
+        if (parent) {
+          const actionsWrap = document.createElement('div');
+          actionsWrap.className = 'overlay__top-actions';
+          parent.insertBefore(actionsWrap, this.galleryTrigger);
+          actionsWrap.append(this.galleryTrigger, adminBtn);
+          this._adminTopActionsWrap = actionsWrap;
+        }
+        this.adminTrigger = adminBtn;
       }
-      this.adminTrigger = adminBtn;
+
+      if (isAdminQuery) {
+        queueMicrotask(async () => {
+          const modal = await loadAdminModal();
+          modal?.open?.();
+        });
+      }
+    }
+  }
+
+  /**
+   * Open the centered scrollable About & Graphics Quality card modal.
+   */
+  openAbout() {
+    if (!this.aboutModal || this.isAboutOpen) return;
+
+    if (this.adminModal?.isOpen) {
+      this.adminModal.close();
+    }
+    if (this.isGalleryOpen) {
+      this.closeGallery();
+    }
+    if (this.isModalOpen) {
+      this.hideCardModal(false);
     }
 
-    if (isAdminQuery && this.adminModal) {
-      queueMicrotask(() => {
-        this.adminModal?.open?.();
-      });
+    this._clearAboutTimers();
+    this.isAboutOpen = true;
+    this._syncAboutTriggerState(true);
+    this.qualityControl?.sync?.(this.experience?.getQuality?.() || 'high');
+
+    if (this.aboutCard) {
+      this.aboutCard.scrollTop = 0;
     }
+
+    this.aboutModal.hidden = false;
+    if (prefersReducedMotion()) {
+      this.aboutModal.classList.add('is-open');
+      return;
+    }
+
+    // Trigger reflow once on open so CSS transition starts cleanly on the current frame.
+    void this.aboutModal.offsetWidth;
+    this.aboutModal.classList.add('is-open');
+  }
+
+  /**
+   * Close the centered scrollable About card modal.
+   */
+  closeAbout() {
+    if (!this.aboutModal || !this.isAboutOpen) return;
+
+    this.isAboutOpen = false;
+    this._clearAboutTimers();
+    this._syncAboutTriggerState(false);
+    this.aboutModal.classList.remove('is-open');
+
+    if (prefersReducedMotion()) {
+      this.aboutModal.hidden = true;
+      return;
+    }
+
+    this._aboutHideTimerId = setTimeout(() => {
+      this._aboutHideTimerId = null;
+      if (this.aboutModal && !this.isAboutOpen) {
+        this.aboutModal.hidden = true;
+      }
+    }, MODAL_TRANSITION_MS);
   }
 
   /**
@@ -204,6 +338,9 @@ export default class OverlayUI {
 
     if (this.adminModal?.isOpen) {
       this.adminModal.close();
+    }
+    if (this.isAboutOpen) {
+      this.closeAbout();
     }
     if (this.isModalOpen) {
       this.hideCardModal(false);
@@ -333,7 +470,7 @@ export default class OverlayUI {
     }
 
     if (this.modalImage && !show3D) {
-      this.modalImage.alt = title;
+      this.modalImage.alt = formatArtworkAlt(title, trimmedCategory);
       if (thumbSrc && imageSrc && thumbSrc !== imageSrc && typeof Image !== 'undefined') {
         this.modalImage.src = thumbSrc;
         const fullLoader = new Image();
@@ -408,6 +545,167 @@ export default class OverlayUI {
     this.hideCardModal(!this._isGalleryDetail);
   }
 
+  _handleAboutTriggerClick() {
+    if (this.experience?.toggleAbout) {
+      this.experience.toggleAbout();
+      return;
+    }
+    if (this.isAboutOpen) {
+      this.closeAbout();
+    } else {
+      this.openAbout();
+    }
+  }
+
+  _handleAboutBackdropClick() {
+    if (this.experience?.closeAbout) {
+      this.experience.closeAbout();
+      return;
+    }
+    this.closeAbout();
+  }
+
+  _handleAboutCloseClick() {
+    if (this.experience?.closeAbout) {
+      this.experience.closeAbout();
+      return;
+    }
+    this.closeAbout();
+  }
+
+  _handlePantoneTriggerKeyDown(event) {
+    if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') {
+      return;
+    }
+    event.preventDefault();
+    this._handleAboutTriggerClick();
+  }
+
+  /**
+   * Copy the inline Aqua Splash hex value and show brief "Copied" feedback.
+   * @private
+   */
+  async _handleAboutHexCopyClick() {
+    const hex = this.aboutHexCopy?.dataset.copyHex || '#85CED1';
+    let copied = false;
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(hex);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      const field = document.createElement('textarea');
+      field.value = hex;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      field.style.pointerEvents = 'none';
+      document.body.appendChild(field);
+      field.select();
+      try {
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      }
+      field.remove();
+    }
+
+    if (!copied || !this.aboutHexCopy) return;
+
+    this.aboutHexCopy.classList.add('is-copied');
+    if (this._aboutHexTimerId !== null) {
+      clearTimeout(this._aboutHexTimerId);
+    }
+    this._aboutHexTimerId = setTimeout(() => {
+      this._aboutHexTimerId = null;
+      this.aboutHexCopy?.classList.remove('is-copied');
+    }, 1400);
+  }
+
+  /**
+   * Highlight a sculpted keycap while its key is held down in the About panel.
+   * @param {KeyboardEvent} event
+   * @private
+   */
+  _handleAboutKeyPress(event) {
+    if (!this.isAboutOpen) return;
+    const key = this._normalizeAboutKey(event);
+    const cap = this.aboutKeycaps.find((el) => el.dataset.aboutKey === key);
+    if (!cap) return;
+    cap.classList.add('is-pressed');
+    if (key === 'escape' || key === 'space') {
+      event.preventDefault();
+    }
+  }
+
+  /**
+   * Map a keyboard event to the keycap legend it should depress.
+   * @param {KeyboardEvent} event
+   * @returns {string}
+   * @private
+   */
+  _normalizeAboutKey(event) {
+    const key = String(event.key || '').toLowerCase();
+    const code = String(event.code || '').toLowerCase();
+
+    if (
+      key === ' ' ||
+      key === 'space' ||
+      key === 'spacebar' ||
+      code === 'space'
+    ) {
+      return 'space';
+    }
+    if (key === 'shift' || code === 'shiftleft' || code === 'shiftright') {
+      return 'shift';
+    }
+    if (!key || key === 'unidentified') {
+      if (code === 'escape') return 'escape';
+      if (code === 'space') return 'space';
+      if (code === 'shiftleft' || code === 'shiftright') return 'shift';
+    }
+    return key;
+  }
+
+  /**
+   * Release the keycap press state and close the panel once Esc is released.
+   * @param {KeyboardEvent} event
+   * @private
+   */
+  _handleAboutKeyRelease(event) {
+    const key = this._normalizeAboutKey(event);
+    const cap = this.aboutKeycaps.find((el) => el.dataset.aboutKey === key);
+    cap?.classList.remove('is-pressed');
+    if (key !== 'escape' || !this.isAboutOpen) return;
+
+    if (this.experience?.closeAbout) {
+      this.experience.closeAbout();
+    } else {
+      this.closeAbout();
+    }
+  }
+
+  /**
+   * Close the About panel when its on-screen Esc keycap is clicked.
+   * @param {MouseEvent} event
+   * @private
+   */
+  _handleAboutKeycapClick(event) {
+    const cap = event.currentTarget;
+    if (cap?.dataset.aboutKey !== 'escape') return;
+
+    if (this.experience?.closeAbout) {
+      this.experience.closeAbout();
+    } else {
+      this.closeAbout();
+    }
+  }
+
   _handleGalleryTriggerClick() {
     if (this.experience?.toggleGallery) {
       this.experience.toggleGallery();
@@ -440,6 +738,16 @@ export default class OverlayUI {
       return;
     }
 
+    if (this.isAboutOpen) {
+      event.preventDefault();
+      if (this.experience?.closeAbout) {
+        this.experience.closeAbout();
+      } else {
+        this.closeAbout();
+      }
+      return;
+    }
+
     if (this.isGalleryOpen) {
       event.preventDefault();
       if (this.experience?.closeGallery) {
@@ -448,6 +756,21 @@ export default class OverlayUI {
         this.closeGallery();
       }
     }
+  }
+
+  /**
+   * Sync aria-expanded and active styling on the top-right About pill.
+   * @param {boolean} expanded
+   * @private
+   */
+  _syncAboutTriggerState(expanded) {
+    if (!this.aboutTrigger) return;
+    this.aboutTrigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    this.aboutTrigger.classList.toggle('is-active', expanded);
+    this.pantoneTrigger?.setAttribute(
+      'aria-expanded',
+      expanded ? 'true' : 'false'
+    );
   }
 
   /**
@@ -585,29 +908,34 @@ export default class OverlayUI {
    */
   _createGalleryCardElement(entry) {
     const { thumbSrc, fullSrc } = this._resolveEntrySources(entry);
+    const titleText =
+      String(entry.title || 'Aqua Splash Horizon').trim() || 'Aqua Splash Horizon';
+    const categoryLabel =
+      String(entry.categoryLabel || formatCategoryLabel(entry.category || '')).trim() ||
+      'Aqua Archive';
 
     const cardBtn = document.createElement('button');
     cardBtn.type = 'button';
     cardBtn.className = 'gallery-card';
     cardBtn.dataset.entryId = String(entry.id ?? '');
-    cardBtn.setAttribute('aria-label', entry.title || 'Inspect Aqua Splash card');
+    cardBtn.setAttribute('aria-label', titleText);
 
     const img = document.createElement('img');
     img.className = 'gallery-card__image';
     img.loading = 'lazy';
     img.decoding = 'async';
-    img.alt = entry.title || 'Aqua Splash artwork';
+    img.alt = formatArtworkAlt(titleText, categoryLabel);
     img.src = thumbSrc;
 
     cardBtn.appendChild(img);
     cardBtn.addEventListener('click', () => {
       this.showCardModal({
-        title: entry.title || 'Aqua Splash Horizon',
+        title: titleText,
         photographer: entry.photographer || 'Aqua Splash Archive',
         license: entry.license || 'Curated Aqua Archive',
         source: entry.source || 'local',
         sourceUrl: entry.sourceUrl || '',
-        category: entry.categoryLabel || formatCategoryLabel(entry.category || ''),
+        category: categoryLabel,
         hueHex: entry.hueHex || '#85CED1',
         thumbSrc,
         imageSrc: fullSrc,
@@ -820,7 +1148,6 @@ export default class OverlayUI {
       return;
     }
 
-    const token = this._galleryRenderToken;
     this._autoFillInFlight = true;
     this._updateGalleryHeaderMeta();
 
@@ -922,12 +1249,28 @@ export default class OverlayUI {
     this._galleryOpenFrameHandle = null;
   }
 
+  _clearAboutTimers() {
+    if (this._aboutHideTimerId !== null) {
+      clearTimeout(this._aboutHideTimerId);
+      this._aboutHideTimerId = null;
+    }
+    cancelScheduledFrame(this._aboutOpenFrameHandle);
+    this._aboutOpenFrameHandle = null;
+
+    for (const cap of this.aboutKeycaps) {
+      cap.classList.remove('is-pressed');
+    }
+    this.aboutHexCopy?.classList.remove('is-copied');
+  }
+
   /**
    * Clean up event listeners, timers, catalog subscriptions, and child UI controls.
    */
   destroy() {
+    this._destroyed = true;
     this._clearModalTimers();
     this._clearGalleryTimers();
+    this._clearAboutTimers();
     this._galleryRenderToken += 1;
 
     this.modalBackdrop?.removeEventListener('click', this._onBackdropClick);
@@ -935,8 +1278,26 @@ export default class OverlayUI {
     this.galleryTrigger?.removeEventListener('click', this._onGalleryTriggerClick);
     this.galleryCloseButton?.removeEventListener('click', this._onGalleryCloseClick);
     this.galleryScroll?.removeEventListener('scroll', this._onGalleryScroll);
+    this.aboutTrigger?.removeEventListener('click', this._onAboutTriggerClick);
+    this.aboutBackdrop?.removeEventListener('click', this._onAboutBackdropClick);
+    this.aboutCloseButton?.removeEventListener('click', this._onAboutCloseClick);
+    this.aboutHexCopy?.removeEventListener('click', this._onAboutHexCopyClick);
+    for (const cap of this.aboutKeycaps) {
+      cap.removeEventListener('click', this._onAboutKeycapClick);
+    }
+    if (this._aboutHexTimerId !== null) {
+      clearTimeout(this._aboutHexTimerId);
+      this._aboutHexTimerId = null;
+    }
+    this.pantoneTrigger?.removeEventListener('click', this._onAboutTriggerClick);
+    this.pantoneTrigger?.removeEventListener(
+      'keydown',
+      this._onPantoneTriggerKeyDown
+    );
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('keydown', this._onAboutKeyPress);
+      window.removeEventListener('keyup', this._onAboutKeyRelease);
     }
 
     this.experience?.imageCatalog?.off?.('catalog:ready', this._onCatalogReady);
@@ -945,7 +1306,9 @@ export default class OverlayUI {
     this._renderedEntryIds.clear();
     this._fallbackDataUrlCache.clear();
 
-    this.adminTrigger?.removeEventListener('click', this._onAdminTriggerClick);
+    if (this._onAdminTriggerClick) {
+      this.adminTrigger?.removeEventListener('click', this._onAdminTriggerClick);
+    }
     this.adminTrigger?.remove?.();
     this.adminTrigger = null;
     this.adminModal?.destroy?.();

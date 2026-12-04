@@ -324,8 +324,53 @@ export default class ImageCatalogService extends EventEmitter {
     this._currentShardServedCount = 0;
     this._prefetchingShard = false;
 
+    this._initialCatalogSettled = false;
+    /** @type {((info: { settled: boolean, cdnActive: boolean, source: string }) => void) | null} */
+    this._resolveInitialCatalog = null;
+    this._initialCatalogPromise = new Promise((resolve) => {
+      this._resolveInitialCatalog = resolve;
+    });
+
     this._seedLocalManifest();
     this._initRemoteCatalogs();
+  }
+
+  /**
+   * Resolve and emit initial catalog settlement once (manifest shard ready or fallback active).
+   * @param {'manifest' | 'fallback' | 'destroyed'} [source='fallback']
+   * @private
+   */
+  _markInitialCatalogSettled(source = 'fallback') {
+    if (this._initialCatalogSettled) {
+      return;
+    }
+    this._initialCatalogSettled = true;
+    const info = {
+      settled: true,
+      cdnActive: this._cdnActive,
+      source,
+    };
+    this._resolveInitialCatalog?.(info);
+    this._resolveInitialCatalog = null;
+    if (!this._destroyed) {
+      this.emit('catalog:settled', info);
+    }
+  }
+
+  /**
+   * Return whether the initial catalog probe/shard load has settled.
+   * @returns {boolean}
+   */
+  isInitialReady() {
+    return this._initialCatalogSettled;
+  }
+
+  /**
+   * Resolves once either the initial remote/local shard activates or fallback completes.
+   * @returns {Promise<{ settled: boolean, cdnActive: boolean, source: string }>}
+   */
+  waitForInitialCatalog() {
+    return this._initialCatalogPromise;
   }
 
   /**
@@ -483,7 +528,9 @@ export default class ImageCatalogService extends EventEmitter {
     const cdnBaseUrl = stripTrailingSlash(env.VITE_CDN_BASE_URL);
     const isDev = Boolean(env.DEV);
 
-    this._initCatalogSource(cdnBaseUrl, isDev, env);
+    this._initCatalogSource(cdnBaseUrl, isDev, env).finally(() => {
+      this._markInitialCatalogSettled(this._cdnActive ? 'manifest' : 'fallback');
+    });
   }
 
   /**
@@ -627,6 +674,7 @@ export default class ImageCatalogService extends EventEmitter {
       count: firstRecords.length,
       totalImages: this._totalCatalogImages || firstRecords.length,
     });
+    this._markInitialCatalogSettled('manifest');
     return true;
   }
 
@@ -1481,6 +1529,7 @@ export default class ImageCatalogService extends EventEmitter {
    */
   destroy() {
     this._destroyed = true;
+    this._markInitialCatalogSettled('destroyed');
 
     for (const controller of this._abortControllers) {
       controller.abort();

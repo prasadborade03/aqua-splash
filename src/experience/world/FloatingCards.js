@@ -4,6 +4,7 @@ import CardFlipAnimator from './cards/CardFlipAnimator.js';
 import CardWakeParticles from './cards/CardWakeParticles.js';
 import FloatingTitleLetters from './FloatingTitleLetters.js';
 import { BOAT_TUNING } from './Boat.js';
+import { formatCategoryLabel } from '../../services/ImageCatalogService.js';
 import {
   createProceduralCardTextures,
   renderHighResCardDataUrl,
@@ -190,10 +191,10 @@ function createControlsCardTexture(renderer) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  ctx.font = `800 ${CONTROLS_CARD_CONFIG.line1FontPx}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  ctx.font = `800 ${CONTROLS_CARD_CONFIG.line1FontPx}px "Inter Tight", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
   ctx.fillText('WASD / Arrows to sail', width * 0.5, height * 0.34);
 
-  ctx.font = `800 ${CONTROLS_CARD_CONFIG.line2FontPx}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  ctx.font = `800 ${CONTROLS_CARD_CONFIG.line2FontPx}px "Inter Tight", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
   ctx.fillText('Shift / Space to boost  ·  Click any card', width * 0.5, height * 0.70);
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -679,12 +680,17 @@ export default class FloatingCards {
       return;
     }
 
+    const interactionPaused =
+      this.experience.isInteractionPaused?.() ??
+      (this.experience.isInspecting ||
+        this.experience.isGalleryOpen ||
+        this.experience.isAboutOpen ||
+        this.experience.isPreloading ||
+        this.experience.isStarted === false);
     if (
       this._inspecting ||
       this._flipAnimator.isActive() ||
-      this.experience.isInspecting ||
-      this.experience.isGalleryOpen ||
-      this.experience.isStarted === false
+      interactionPaused
     ) {
       return;
     }
@@ -982,6 +988,7 @@ export default class FloatingCards {
       license: entry?.license ?? 'Curated Aqua Archive',
       source: entry?.source ?? 'local',
       sourceUrl: entry?.sourceUrl ?? '',
+      category: entry?.categoryLabel || formatCategoryLabel(entry?.category || ''),
       hueHex: entry?.hueHex ?? '#85CED1',
       imageSrc,
       thumbSrc,
@@ -1659,12 +1666,19 @@ export default class FloatingCards {
     // 7. Emit & step minimal anime-style foam & sparkles from visible/nearby floating cards.
     this._cardWakeParticles?.update(delta, elapsed, cards, boatX, boatZ);
 
-    // 8. Raycast against visible cards when not inspecting or browsing the gallery.
+    // 8. Raycast against visible cards when not inspecting or browsing a modal overlay.
+    const interactionPaused =
+      this.experience.isInteractionPaused?.() ??
+      (this.experience.isGalleryOpen ||
+        this.experience.isAboutOpen ||
+        this.experience.isPreloading ||
+        this.experience.isInspecting ||
+        this.experience.isStarted === false);
     let hoveredAny = false;
     if (
       !this._inspecting &&
       !this._flipAnimator.isActive() &&
-      !this.experience.isGalleryOpen &&
+      !interactionPaused &&
       this._pointerActive &&
       camera &&
       this._visibleMeshes.length > 0

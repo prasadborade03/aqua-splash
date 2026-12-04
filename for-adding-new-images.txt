@@ -1,0 +1,25 @@
+Step A: Add New Images (Never Use --reset)
+Run the harvester without --reset so it keeps your existing dataset, skips all IDs/hashes in blocked-ids.json, and fills under-populated classes:
+
+PowerShell
+# 1. Harvest new images across keyless sources + Unsplash (if rate limit refreshed)
+node scripts/harvest-aqua.mjs --target=1500 --per-class=5 --batch-timeout=240
+
+# 2. Check your updated total and class balance
+npm run audit:dataset
+
+
+Push Dataset Updates to GitHub & Purge CDN
+Whenever you finish adding or deleting images locally, push dataset-dist so your live deployed site gets the exact same dataset:
+# 1. Commit and push the updated dataset (shards, WebPs, manifest, and blocked-ids.json)
+cd dataset-dist
+git add -A
+git commit -m "chore: update aqua splash dataset and blocklist"
+git push origin main
+cd ..
+
+# 2. Purge jsDelivr CDN cache for the manifest and shards
+curl.exe -s "https://purge.jsdelivr.net/gh/prasadborade03/aqua-splash-data@main/manifest.json"
+curl.exe -s "https://purge.jsdelivr.net/gh/prasadborade03/aqua-splash-data@main/shards/shard-00.json"
+curl.exe -s "https://purge.jsdelivr.net/gh/prasadborade03/aqua-splash-data@main/shards/shard-01.json"
+curl.exe -s "https://purge.jsdelivr.net/gh/prasadborade03/aqua-splash-data@main/shards/shard-02.json"

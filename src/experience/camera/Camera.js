@@ -144,12 +144,35 @@ export default class Camera {
   }
 
   /**
+   * Cancel any active pointer-drag orbit state cleanly when modals open.
+   */
+  cancelDrag() {
+    if (this._isDragging && this.canvas?.releasePointerCapture && this._activePointerId !== null) {
+      try {
+        if (this.canvas.hasPointerCapture?.(this._activePointerId)) {
+          this.canvas.releasePointerCapture(this._activePointerId);
+        }
+      } catch {
+        // Ignore capture release errors
+      }
+    }
+    this._isDragging = false;
+    this._activePointerId = null;
+  }
+
+  /**
    * Begin tracking pointer drag for subtle diorama orbit.
    * @param {PointerEvent} event
    * @private
    */
   _handlePointerDown(event) {
-    if (this.experience.isGalleryOpen || this.experience.isInspecting) {
+    const isPaused =
+      this.experience.isInteractionPaused?.() ??
+      (this.experience.isGalleryOpen ||
+        this.experience.isInspecting ||
+        this.experience.isAboutOpen ||
+        this.experience.isPreloading);
+    if (isPaused) {
       return;
     }
     if (event.pointerType === 'mouse' && event.button !== 0) {

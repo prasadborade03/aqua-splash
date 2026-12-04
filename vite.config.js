@@ -74,6 +74,7 @@ function localDatasetDevPlugin() {
 
   return {
     name: 'local-dataset-dev',
+    apply: 'serve',
     configureServer(server) {
       server.middlewares.use(LOCAL_ADMIN_PREFIX, (req, res, next) => {
         const remoteAddr = String(req.socket?.remoteAddress || '').trim();
