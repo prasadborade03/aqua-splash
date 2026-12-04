@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { BOAT_TUNING } from '../world/Boat.js';
 
 const CAMERA_FOV = 36;
+const MOBILE_CAMERA_FOV = 45;
+const MOBILE_OFFSET_Y = 18.5;
+const MOBILE_OFFSET_Z = 19.5;
+const PORTRAIT_MOBILE_MAX_WIDTH = 768;
 const SPAWN_FRAME_BIAS_X = 5.6;
 const SPAWN_FRAME_BIAS_Z = -3.8;
 const SPAWN_BIAS_FADE_START = 2.0;
@@ -31,10 +35,15 @@ export default class Camera {
     this.canvas = experience.canvas || null;
 
     this.followSpeed = 6;
-    this.offset = new THREE.Vector3(0, 16, 16.5);
+
+    const isPortraitMobile = this._isPortraitMobile();
+    this.offset = isPortraitMobile
+      ? new THREE.Vector3(0, MOBILE_OFFSET_Y, MOBILE_OFFSET_Z)
+      : new THREE.Vector3(0, 16, 16.5);
+    this._spawnFrameBiasX = this._computeSpawnFrameBiasX();
     this.targetOffsetY = 0.5;
 
-    const initialFocusX = BOAT_TUNING.initialX + SPAWN_FRAME_BIAS_X;
+    const initialFocusX = BOAT_TUNING.initialX + this._spawnFrameBiasX;
     const initialFocusZ = BOAT_TUNING.initialZ + SPAWN_FRAME_BIAS_Z;
     this.target = new THREE.Vector3(initialFocusX, this.targetOffsetY, initialFocusZ);
     this._desiredPosition = new THREE.Vector3();
@@ -57,7 +66,7 @@ export default class Camera {
     this._currentElevation = 0;
 
     this.instance = new THREE.PerspectiveCamera(
-      CAMERA_FOV,
+      isPortraitMobile ? MOBILE_CAMERA_FOV : CAMERA_FOV,
       this.sizes.width / Math.max(this.sizes.height, 1),
       0.1,
       250
@@ -83,6 +92,31 @@ export default class Camera {
       this.canvas.addEventListener('pointerup', this._onPointerUp);
       this.canvas.addEventListener('pointercancel', this._onPointerUp);
     }
+  }
+
+  /**
+   * Whether the viewport is a narrow portrait phone (<= 768px and taller than wide).
+   * @returns {boolean}
+   */
+  _isPortraitMobile() {
+    return (
+      this.sizes.width <= PORTRAIT_MOBILE_MAX_WIDTH &&
+      this.sizes.width < this.sizes.height
+    );
+  }
+
+  /**
+   * Scale the spawn framing push so the boat stays inside the narrower mobile frame.
+   * @returns {number}
+   */
+  _computeSpawnFrameBiasX() {
+    if (!this._isPortraitMobile()) {
+      return SPAWN_FRAME_BIAS_X;
+    }
+    const aspect = this.sizes.width / Math.max(this.sizes.height, 1);
+    return (
+      SPAWN_FRAME_BIAS_X * THREE.MathUtils.clamp(aspect * 1.25, 0.35, 1)
+    );
   }
 
   /**
@@ -289,7 +323,15 @@ export default class Camera {
    * Update camera aspect ratio and projection matrix on viewport resize.
    */
   resize() {
+    const isPortraitMobile = this._isPortraitMobile();
     this.instance.aspect = this.sizes.width / Math.max(this.sizes.height, 1);
+    this.instance.fov = isPortraitMobile ? MOBILE_CAMERA_FOV : CAMERA_FOV;
+    if (isPortraitMobile) {
+      this.offset.set(0, MOBILE_OFFSET_Y, MOBILE_OFFSET_Z);
+    } else {
+      this.offset.set(0, 16, 16.5);
+    }
+    this._spawnFrameBiasX = this._computeSpawnFrameBiasX();
     this.instance.updateProjectionMatrix();
     this._updateFocalMetrics();
   }
@@ -334,7 +376,7 @@ export default class Camera {
     const boatPos = boatGroup.position;
     const omega = this.followSpeed * 1.4;
     const biasWeight = this._getSpawnFrameWeight(boatPos);
-    const focusX = boatPos.x + SPAWN_FRAME_BIAS_X * biasWeight;
+    const focusX = boatPos.x + this._spawnFrameBiasX * biasWeight;
     const focusZ = boatPos.z + SPAWN_FRAME_BIAS_Z * biasWeight;
 
     this._desiredTarget.set(focusX, boatPos.y + this.targetOffsetY, focusZ);

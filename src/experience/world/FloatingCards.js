@@ -676,7 +676,9 @@ export default class FloatingCards {
       event.clientX - this._pointerDownX,
       event.clientY - this._pointerDownY
     );
-    if (travel >= CLICK_MAX_TRAVEL_PX) {
+    const maxTravel =
+      event.pointerType === 'touch' ? 14 : CLICK_MAX_TRAVEL_PX;
+    if (travel >= maxTravel) {
       return;
     }
 

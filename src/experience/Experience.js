@@ -116,6 +116,7 @@ export default class Experience {
         this.isInspecting ||
         this.isGalleryOpen ||
         this.isAboutOpen ||
+        this.overlayUI?.isMobileIntroOpen ||
         this.overlayUI?.adminModal?.isOpen
     );
   }

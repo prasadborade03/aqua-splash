@@ -190,7 +190,10 @@ export default class CardFlipAnimator {
     const visibleHeight = 2 * Math.tan(vFovRad * 0.5) * dist;
     const visibleWidth = visibleHeight * (camera.aspect || 16 / 9);
 
-    const maxWorldW = visibleWidth * FLIP_ANIMATOR_CONFIG.viewportFillWidth;
+    const isPortrait = (camera.aspect || 1) < 1;
+    const maxWorldW =
+      visibleWidth *
+      (isPortrait ? 0.84 : FLIP_ANIMATOR_CONFIG.viewportFillWidth);
     const maxWorldH = visibleHeight * FLIP_ANIMATOR_CONFIG.viewportFillHeight;
     return THREE.MathUtils.clamp(
       Math.min(maxWorldW / outerW, maxWorldH / outerH),
@@ -217,8 +220,9 @@ export default class CardFlipAnimator {
     const dist = FLIP_ANIMATOR_CONFIG.holdDistance;
     const vFovRad = THREE.MathUtils.degToRad(camera.fov || 36);
     const visibleHeight = 2 * Math.tan(vFovRad * 0.5) * dist;
-    const verticalShift =
-      visibleHeight * FLIP_ANIMATOR_CONFIG.verticalOffsetRatio;
+    const verticalShiftRatio =
+      (camera.aspect || 1) < 1 ? 0.08 : FLIP_ANIMATOR_CONFIG.verticalOffsetRatio;
+    const verticalShift = visibleHeight * verticalShiftRatio;
 
     outPos
       .copy(camera.position)

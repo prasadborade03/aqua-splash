@@ -1,4 +1,4 @@
-const MIN_DISPLAY_MS = 2500;
+const MIN_DISPLAY_MS = 1700;
 const SAFETY_TIMEOUT_MS = 8000;
 const HIDE_DURATION_MS = 550;
 const THUMBNAIL_COUNT = 20;
@@ -15,7 +15,7 @@ function prefersReducedMotion() {
 }
 
 /**
- * Full-screen Aqua Splash preloader (`#aqua-loader`) gated on a real 2.5s
+ * Full-screen Aqua Splash preloader (`#aqua-loader`) gated on a real 1.7s
  * minimum display plus website/image/3D-scene readiness.
  */
 export default class LoadingScreen {
@@ -159,7 +159,7 @@ export default class LoadingScreen {
   }
 
   /**
-   * Dismiss only once the 2.5s minimum and the asset gate are both satisfied.
+   * Dismiss only once the 1.7s minimum and the asset gate are both satisfied.
    * @private
    */
   _tryDismiss() {

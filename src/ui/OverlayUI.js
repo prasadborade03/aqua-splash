@@ -3,6 +3,10 @@ import { renderHighResCardDataUrl } from '../experience/world/cards/ProceduralCa
 import { formatCategoryLabel } from '../services/ImageCatalogService.js';
 
 const MODAL_TRANSITION_MS = 280;
+const MOBILE_INTRO_MAX_WIDTH = 768;
+const MOBILE_INTRO_DURATION_MS = 5000;
+const MOBILE_INTRO_HIDE_MS = 280;
+const MOBILE_INTRO_LOADER_TIMEOUT_MS = 9000;
 const SCROLL_LOAD_THRESHOLD_PX = 520;
 const SPARSE_CATEGORY_MIN_CARDS = 12;
 const MAX_AUTO_FILL_BATCHES = 6;
@@ -140,6 +144,34 @@ export default class OverlayUI {
     );
     this.pantoneTrigger = document.querySelector('.pantone-card');
 
+    // Mobile-only intro notice & on-screen touch sailing controls
+    this.mobileIntroModal = document.querySelector('.mobile-intro-modal');
+    this.mobileIntroBackdrop = document.querySelector(
+      '.mobile-intro-modal__backdrop'
+    );
+    this.mobileIntroClose = document.querySelector(
+      '.mobile-intro-modal__close'
+    );
+    this.touchControlButtons = Array.from(
+      document.querySelectorAll('[data-control]')
+    );
+    this.mobileJoystick = document.querySelector('.touch-controls__joystick');
+    this.mobileJoystickKnob = document.querySelector(
+      '.touch-controls__joystick-knob'
+    );
+    this._joystickPointerId = null;
+    this._joystickActions = {
+      forward: false,
+      backward: false,
+      left: false,
+      right: false,
+    };
+    this.isMobileIntroOpen = false;
+    this._mobileIntroTimerId = null;
+    this._mobileIntroHideTimerId = null;
+    this._mobileIntroWaitId = null;
+    this._mobileIntroObserver = null;
+
     this.isModalOpen = false;
     this._isGalleryDetail = false;
     this._hideTimerId = null;
@@ -178,6 +210,12 @@ export default class OverlayUI {
     this._onAboutKeycapClick = this._handleAboutKeycapClick.bind(this);
     this._onCatalogReady = this._handleCatalogReady.bind(this);
     this._onCatalogUpdate = this._handleCatalogUpdate.bind(this);
+    this._onMobileIntroClose = this._handleMobileIntroClose.bind(this);
+    this._onTouchControlDown = this._handleTouchControlDown.bind(this);
+    this._onTouchControlUp = this._handleTouchControlUp.bind(this);
+    this._onJoystickDown = this._handleJoystickDown.bind(this);
+    this._onJoystickMove = this._handleJoystickMove.bind(this);
+    this._onJoystickUp = this._handleJoystickUp.bind(this);
 
     this.modalBackdrop?.addEventListener('click', this._onBackdropClick);
     this.modalCloseButton?.addEventListener('click', this._onModalCloseClick);
@@ -198,6 +236,21 @@ export default class OverlayUI {
     for (const cap of this.aboutKeycaps) {
       cap.addEventListener('click', this._onAboutKeycapClick);
     }
+    this.mobileIntroBackdrop?.addEventListener('click', this._onMobileIntroClose);
+    this.mobileIntroClose?.addEventListener('click', this._onMobileIntroClose);
+    for (const button of this.touchControlButtons) {
+      button.addEventListener('pointerdown', this._onTouchControlDown);
+      button.addEventListener('pointerup', this._onTouchControlUp);
+      button.addEventListener('pointercancel', this._onTouchControlUp);
+      button.addEventListener('pointerleave', this._onTouchControlUp);
+    }
+    this.mobileJoystick?.addEventListener('pointerdown', this._onJoystickDown);
+    this.mobileJoystick?.addEventListener('pointermove', this._onJoystickMove);
+    this.mobileJoystick?.addEventListener('pointerup', this._onJoystickUp);
+    this.mobileJoystick?.addEventListener(
+      'pointercancel',
+      this._onJoystickUp
+    );
 
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
@@ -268,6 +321,292 @@ export default class OverlayUI {
         });
       }
     }
+
+    this._maybeShowMobileIntro();
+  }
+
+  /**
+   * Show the mobile-only larger-screen notice on small viewports.
+   * @private
+   */
+  _maybeShowMobileIntro() {
+    if (this._destroyed || !this.mobileIntroModal) return;
+    if (typeof window === 'undefined') return;
+
+    const isMobile =
+      window.innerWidth <= MOBILE_INTRO_MAX_WIDTH ||
+      Boolean(window.matchMedia?.('(max-width: 768px)')?.matches);
+    if (!isMobile) return;
+
+    // Wait for the preloader to clear so the 5s ring is fully visible.
+    const loader = document.getElementById('aqua-loader');
+    if (!loader) {
+      this.showMobileIntro();
+      return;
+    }
+
+    this._mobileIntroObserver = new MutationObserver(() => {
+      if (!document.getElementById('aqua-loader')) {
+        this._stopMobileIntroWait();
+        this.showMobileIntro();
+      }
+    });
+    this._mobileIntroObserver.observe(document.body, { childList: true });
+
+    this._mobileIntroWaitId = setTimeout(() => {
+      this._mobileIntroWaitId = null;
+      this._stopMobileIntroWait();
+      this.showMobileIntro();
+    }, MOBILE_INTRO_LOADER_TIMEOUT_MS);
+  }
+
+  /**
+   * Stop waiting for the preloader before showing the mobile intro.
+   * @private
+   */
+  _stopMobileIntroWait() {
+    this._mobileIntroObserver?.disconnect();
+    this._mobileIntroObserver = null;
+    if (this._mobileIntroWaitId !== null) {
+      clearTimeout(this._mobileIntroWaitId);
+      this._mobileIntroWaitId = null;
+    }
+  }
+
+  /**
+   * Open the mobile intro notice, pause sailing input, and start the 5s auto-close.
+   */
+  showMobileIntro() {
+    if (!this.mobileIntroModal || this.isMobileIntroOpen) return;
+
+    this._clearMobileIntroTimers();
+    this.isMobileIntroOpen = true;
+
+    const modal = this.mobileIntroModal;
+    modal.hidden = false;
+    modal.removeAttribute('aria-hidden');
+    // Force a frame so the entrance transition runs from the hidden state.
+    void modal.offsetWidth;
+    modal.classList.add('is-open');
+
+    this.experience?.input?.setPaused?.(true);
+
+    this._mobileIntroTimerId = setTimeout(() => {
+      this._mobileIntroTimerId = null;
+      this.closeMobileIntro();
+    }, MOBILE_INTRO_DURATION_MS);
+  }
+
+  /**
+   * Close the mobile intro notice and resume sailing input.
+   */
+  closeMobileIntro() {
+    if (!this.mobileIntroModal || !this.isMobileIntroOpen) return;
+
+    this.isMobileIntroOpen = false;
+    this._clearMobileIntroTimers();
+
+    const modal = this.mobileIntroModal;
+    modal.classList.remove('is-open');
+    modal.setAttribute('aria-hidden', 'true');
+
+    this.experience?.input?.setPaused?.(false);
+    this.experience?.syncInputPaused?.();
+
+    if (prefersReducedMotion()) {
+      modal.hidden = true;
+      return;
+    }
+
+    this._mobileIntroHideTimerId = setTimeout(() => {
+      this._mobileIntroHideTimerId = null;
+      if (!this.isMobileIntroOpen) {
+        modal.hidden = true;
+      }
+    }, MOBILE_INTRO_HIDE_MS);
+  }
+
+  /**
+   * @private
+   */
+  _clearMobileIntroTimers() {
+    this._stopMobileIntroWait();
+    if (this._mobileIntroTimerId !== null) {
+      clearTimeout(this._mobileIntroTimerId);
+      this._mobileIntroTimerId = null;
+    }
+    if (this._mobileIntroHideTimerId !== null) {
+      clearTimeout(this._mobileIntroHideTimerId);
+      this._mobileIntroHideTimerId = null;
+    }
+  }
+
+  /**
+   * Dismiss the mobile intro notice from a click or Escape press.
+   * @private
+   */
+  _handleMobileIntroClose() {
+    this.closeMobileIntro();
+  }
+
+  /**
+   * Begin dragging the analog joystick knob.
+   * @param {PointerEvent} event
+   * @private
+   */
+  _handleJoystickDown(event) {
+    if (this._joystickPointerId !== null) return;
+
+    event.preventDefault();
+    this._joystickPointerId = event.pointerId;
+
+    if (this.mobileJoystick?.setPointerCapture) {
+      try {
+        this.mobileJoystick.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture failures on synthetic or unsupported events.
+      }
+    }
+
+    this.mobileJoystick?.classList.add('is-active');
+    this._updateJoystick(event);
+  }
+
+  /**
+   * Track the finger and translate it into sailing input.
+   * @param {PointerEvent} event
+   * @private
+   */
+  _handleJoystickMove(event) {
+    if (event.pointerId !== this._joystickPointerId) return;
+    event.preventDefault();
+    this._updateJoystick(event);
+  }
+
+  /**
+   * Release the joystick and let the knob spring back to center.
+   * @param {PointerEvent} event
+   * @private
+   */
+  _handleJoystickUp(event) {
+    if (event.pointerId !== this._joystickPointerId) return;
+
+    this._joystickPointerId = null;
+
+    if (this.mobileJoystick?.hasPointerCapture?.(event.pointerId)) {
+      try {
+        this.mobileJoystick.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture release errors if pointer is already released.
+      }
+    }
+
+    this._resetJoystick();
+  }
+
+  /**
+   * Map the pointer offset from the joystick center onto the four sail actions.
+   * @param {PointerEvent} event
+   * @private
+   */
+  _updateJoystick(event) {
+    const pad = this.mobileJoystick;
+    const knob = this.mobileJoystickKnob;
+    if (!pad || !knob) return;
+
+    const rect = pad.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    const maxTravel = rect.width * 0.29;
+    let dx = event.clientX - (rect.left + rect.width / 2);
+    let dy = event.clientY - (rect.top + rect.height / 2);
+
+    const distance = Math.hypot(dx, dy);
+    if (distance > maxTravel) {
+      const scale = maxTravel / distance;
+      dx *= scale;
+      dy *= scale;
+    }
+
+    knob.style.transform = `translate(-50%, -50%) translate(${dx.toFixed(
+      1
+    )}px, ${dy.toFixed(1)}px)`;
+
+    const nx = dx / maxTravel;
+    const ny = dy / maxTravel;
+    const deadZone = 0.22;
+    const next = {
+      forward: ny < -deadZone,
+      backward: ny > deadZone,
+      left: nx < -deadZone,
+      right: nx > deadZone,
+    };
+
+    for (const action of ['forward', 'backward', 'left', 'right']) {
+      if (next[action] === this._joystickActions[action]) continue;
+      this._joystickActions[action] = next[action];
+      this.experience?.input?.setVirtualControl?.(action, next[action]);
+    }
+  }
+
+  /**
+   * Clear joystick displacement and release any pressed sail actions.
+   * @private
+   */
+  _resetJoystick() {
+    this.mobileJoystick?.classList.remove('is-active');
+    if (this.mobileJoystickKnob) {
+      this.mobileJoystickKnob.style.transform = '';
+    }
+
+    for (const action of ['forward', 'backward', 'left', 'right']) {
+      if (!this._joystickActions[action]) continue;
+      this._joystickActions[action] = false;
+      this.experience?.input?.setVirtualControl?.(action, false);
+    }
+  }
+
+  /**
+   * Hold a virtual sailing control while a touch button is pressed.
+   * @param {PointerEvent} event
+   * @private
+   */
+  _handleTouchControlDown(event) {
+    const button = event.currentTarget;
+    const action = button?.dataset?.control;
+    if (!action) return;
+
+    event.preventDefault();
+    if (button.setPointerCapture) {
+      try {
+        button.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture failures on synthetic or unsupported events.
+      }
+    }
+    button.classList.add('is-pressed');
+    this.experience?.input?.setVirtualControl?.(action, true);
+  }
+
+  /**
+   * Release a virtual sailing control when the touch ends or slides off.
+   * @param {PointerEvent} event
+   * @private
+   */
+  _handleTouchControlUp(event) {
+    const button = event.currentTarget;
+    const action = button?.dataset?.control;
+    if (!action) return;
+
+    if (button.hasPointerCapture?.(event.pointerId)) {
+      try {
+        button.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture release errors if pointer is already released.
+      }
+    }
+    button.classList.remove('is-pressed');
+    this.experience?.input?.setVirtualControl?.(action, false);
   }
 
   /**
@@ -731,6 +1070,12 @@ export default class OverlayUI {
    */
   _handleKeyDown(event) {
     if (event.key !== 'Escape') return;
+
+    if (this.isMobileIntroOpen) {
+      event.preventDefault();
+      this.closeMobileIntro();
+      return;
+    }
 
     if (this.isModalOpen) {
       event.preventDefault();
@@ -1271,7 +1616,45 @@ export default class OverlayUI {
     this._clearModalTimers();
     this._clearGalleryTimers();
     this._clearAboutTimers();
+    this._clearMobileIntroTimers();
     this._galleryRenderToken += 1;
+
+    this.mobileIntroBackdrop?.removeEventListener(
+      'click',
+      this._onMobileIntroClose
+    );
+    this.mobileIntroClose?.removeEventListener(
+      'click',
+      this._onMobileIntroClose
+    );
+    this.mobileJoystick?.removeEventListener(
+      'pointerdown',
+      this._onJoystickDown
+    );
+    this.mobileJoystick?.removeEventListener(
+      'pointermove',
+      this._onJoystickMove
+    );
+    this.mobileJoystick?.removeEventListener('pointerup', this._onJoystickUp);
+    this.mobileJoystick?.removeEventListener(
+      'pointercancel',
+      this._onJoystickUp
+    );
+    this._resetJoystick();
+    this._joystickPointerId = null;
+    for (const button of this.touchControlButtons) {
+      button.removeEventListener('pointerdown', this._onTouchControlDown);
+      button.removeEventListener('pointerup', this._onTouchControlUp);
+      button.removeEventListener('pointercancel', this._onTouchControlUp);
+      button.removeEventListener('pointerleave', this._onTouchControlUp);
+      button.classList.remove('is-pressed');
+    }
+    this.touchControlButtons.length = 0;
+    this.experience?.input?.setVirtualControl?.('forward', false);
+    this.experience?.input?.setVirtualControl?.('backward', false);
+    this.experience?.input?.setVirtualControl?.('left', false);
+    this.experience?.input?.setVirtualControl?.('right', false);
+    this.experience?.input?.setVirtualControl?.('boost', false);
 
     this.modalBackdrop?.removeEventListener('click', this._onBackdropClick);
     this.modalCloseButton?.removeEventListener('click', this._onModalCloseClick);

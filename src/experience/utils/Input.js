@@ -26,6 +26,8 @@ export default class Input {
 
     /** @type {Set<string>} */
     this._activeCodes = new Set();
+    /** @type {Set<string>} */
+    this._virtualControls = new Set();
 
     this._onKeyDown = this._handleKeyDown.bind(this);
     this._onKeyUp = this._handleKeyUp.bind(this);
@@ -44,8 +46,25 @@ export default class Input {
     this.paused = Boolean(paused);
     if (this.paused) {
       this._activeCodes.clear();
+      this._virtualControls.clear();
       this._syncFlags();
     }
+  }
+
+  /**
+   * Press or release an on-screen touch control action.
+   * @param {'forward'|'backward'|'left'|'right'|'boost'} action
+   * @param {boolean} isPressed
+   */
+  setVirtualControl(action, isPressed) {
+    if (!action) return;
+    if (isPressed) {
+      if (this.paused) return;
+      this._virtualControls.add(action);
+    } else {
+      this._virtualControls.delete(action);
+    }
+    this._syncFlags();
   }
 
   /**
@@ -77,14 +96,28 @@ export default class Input {
    * @private
    */
   _syncFlags() {
-    this.forward = this._activeCodes.has('KeyW') || this._activeCodes.has('ArrowUp');
-    this.backward = this._activeCodes.has('KeyS') || this._activeCodes.has('ArrowDown');
-    this.left = this._activeCodes.has('KeyA') || this._activeCodes.has('ArrowLeft');
-    this.right = this._activeCodes.has('KeyD') || this._activeCodes.has('ArrowRight');
+    const virtual = this._virtualControls;
+    this.forward =
+      this._activeCodes.has('KeyW') ||
+      this._activeCodes.has('ArrowUp') ||
+      virtual.has('forward');
+    this.backward =
+      this._activeCodes.has('KeyS') ||
+      this._activeCodes.has('ArrowDown') ||
+      virtual.has('backward');
+    this.left =
+      this._activeCodes.has('KeyA') ||
+      this._activeCodes.has('ArrowLeft') ||
+      virtual.has('left');
+    this.right =
+      this._activeCodes.has('KeyD') ||
+      this._activeCodes.has('ArrowRight') ||
+      virtual.has('right');
     this.boost =
       this._activeCodes.has('ShiftLeft') ||
       this._activeCodes.has('ShiftRight') ||
-      this._activeCodes.has('Space');
+      this._activeCodes.has('Space') ||
+      virtual.has('boost');
   }
 
   /**
@@ -122,6 +155,7 @@ export default class Input {
    */
   _handleBlur() {
     this._activeCodes.clear();
+    this._virtualControls.clear();
     this._syncFlags();
   }
 
@@ -133,6 +167,7 @@ export default class Input {
     window.removeEventListener('keyup', this._onKeyUp);
     window.removeEventListener('blur', this._onBlur);
     this._activeCodes.clear();
+    this._virtualControls.clear();
     this._syncFlags();
   }
 }

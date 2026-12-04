@@ -122,8 +122,86 @@
     >
       <div class="aqua-loader__wordmark" aria-hidden="true">
         <svg
+          class="aqua-loader__layer aqua-loader__layer--base"
           viewBox="0 0 1000 450"
-          width="100%"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="205"
+            text-anchor="middle"
+            font-size="250"
+          >
+            AQUA
+          </text>
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="415"
+            text-anchor="middle"
+            font-size="232"
+          >
+            SPLASH
+          </text>
+        </svg>
+
+        <svg
+          class="aqua-loader__layer aqua-loader__layer--focus"
+          viewBox="0 0 1000 450"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="205"
+            text-anchor="middle"
+            font-size="250"
+          >
+            AQUA
+          </text>
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="415"
+            text-anchor="middle"
+            font-size="232"
+          >
+            SPLASH
+          </text>
+        </svg>
+
+        <svg
+          class="aqua-loader__layer aqua-loader__layer--midtone"
+          viewBox="0 0 1000 450"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="205"
+            text-anchor="middle"
+            font-size="250"
+          >
+            AQUA
+          </text>
+          <text
+            class="aqua-loader__line"
+            x="500"
+            y="415"
+            text-anchor="middle"
+            font-size="232"
+          >
+            SPLASH
+          </text>
+        </svg>
+
+        <svg
+          class="aqua-loader__layer aqua-loader__layer--haze"
+          viewBox="0 0 1000 450"
           aria-hidden="true"
           focusable="false"
         >
@@ -333,6 +411,68 @@
             </svg>
             <span>About</span>
           </button>
+        </div>
+      </div>
+
+      <div class="overlay__footer">
+        <div class="touch-controls" aria-label="Touch sailing controls">
+          <div
+            class="touch-controls__joystick"
+            role="group"
+            aria-label="Sailing joystick — drag to steer and sail"
+          >
+            <span class="touch-controls__joystick-ticks" aria-hidden="true">
+              <svg viewBox="0 0 132 132" fill="none" focusable="false">
+                <path
+                  d="M66 11.5l4.6 9.5h-9.2L66 11.5Z"
+                  fill="currentColor"
+                  fill-opacity="0.5"
+                />
+                <path
+                  d="M66 120.5l4.6-9.5h-9.2l4.6 9.5Z"
+                  fill="currentColor"
+                  fill-opacity="0.5"
+                />
+                <path
+                  d="M11.5 66l9.5-4.6v9.2L11.5 66Z"
+                  fill="currentColor"
+                  fill-opacity="0.5"
+                />
+                <path
+                  d="M120.5 66l-9.5-4.6v9.2l9.5-4.6Z"
+                  fill="currentColor"
+                  fill-opacity="0.5"
+                />
+              </svg>
+            </span>
+            <span class="touch-controls__joystick-knob" aria-hidden="true">
+              <span class="touch-controls__joystick-knob-gloss"></span>
+            </span>
+          </div>
+
+          <div class="touch-controls__drive">
+            <button
+              type="button"
+              class="touch-controls__btn touch-controls__btn--boost"
+              data-control="boost"
+              aria-label="Boost speed"
+              title="Boost speed"
+            >
+              <svg
+                class="touch-controls__icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M13.4 2.8L6.2 13.1h4.3L9.9 21.2l7.4-10.5h-4.4l.5-7.9Z" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </main>
@@ -686,6 +826,7 @@
           <a class="about-modal__ai-link" href="/ai.html">AI / Index ↗</a>
         </footer>
       </article>
+    </div>
 
     <div
       class="gallery-modal"
@@ -737,6 +878,29 @@
       </section>
     </div>
 
+    <!-- Semantic Crawl Summary (zero impact on WebGL rendering) -->
+    <section class="sr-only" aria-label="Aqua Splash Overview">
+      <h2>Aqua Splash — Interactive 3D Ocean Gallery (PANTONE 14-4812 · Color of 2027)</h2>
+      <p>
+        Created by Prasad Borade, Aqua Splash is an interactive Three.js 3D ocean gallery inspired by PANTONE 14-4812 (#85CED1 / #83CFD2). Steer a small boat across sunlit stylized waters surrounded by floating art and photography spanning 463 curated Aqua Splash visual classes.
+      </p>
+      <p>
+        Navigation controls: use WASD or Arrow keys to sail, hold Shift or Space to boost, drag on the ocean to subtly orbit the camera, and click any floating card to flip and inspect it with photographer attribution and open-license links from Unsplash, Openverse, Wikimedia Commons, NASA Image Library, and The Met Open Access. Open the top-left grid button to browse the full masonry gallery, or read the static index at <a href="/ai.html">/ai.html</a>.
+      </p>
+    </section>
+
+    <noscript>
+      <div style="padding:24px;max-width:680px;margin:24px auto;background:#ffffff;color:#111111;font-family:sans-serif;border-radius:16px;">
+        <h1>Aqua Splash — Interactive 3D Ocean Gallery (PANTONE 14-4812)</h1>
+        <p>
+          Aqua Splash is an interactive 3D WebGL ocean gallery created by Prasad Borade around PANTONE 14-4812 (#85CED1), Color of 2027. Sail with WASD or Arrow keys, boost with Shift or Space, and click any floating card across 463 curated Aqua Splash visual classes to inspect artwork and open-license attribution.
+        </p>
+        <p>
+          JavaScript is disabled in your browser. You can read the full text archive overview at <a href="/ai.html">/ai.html</a>.
+        </p>
+      </div>
+    </noscript>
+
     <div
       class="card-modal"
       role="dialog"
@@ -785,28 +949,91 @@
       </article>
     </div>
 
-    <!-- Semantic Crawl Summary (zero impact on WebGL rendering) -->
-    <section class="sr-only" aria-label="Aqua Splash Overview">
-      <h2>Aqua Splash — Interactive 3D Ocean Gallery (PANTONE 14-4812 · Color of 2027)</h2>
-      <p>
-        Created by Prasad Borade, Aqua Splash is an interactive Three.js 3D ocean gallery inspired by PANTONE 14-4812 (#85CED1 / #83CFD2). Steer a small boat across sunlit stylized waters surrounded by floating art and photography spanning 463 curated Aqua Splash visual classes.
-      </p>
-      <p>
-        Navigation controls: use WASD or Arrow keys to sail, hold Shift or Space to boost, drag on the ocean to subtly orbit the camera, and click any floating card to flip and inspect it with photographer attribution and open-license links from Unsplash, Openverse, Wikimedia Commons, NASA Image Library, and The Met Open Access. Open the top-left grid button to browse the full masonry gallery, or read the static index at <a href="/ai.html">/ai.html</a>.
-      </p>
-    </section>
+    <!-- Mobile-only notice: auto-closes after 5s (revolving ring around close) -->
+    <div
+      class="mobile-intro-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mobile-intro-title"
+      hidden
+    >
+      <div class="mobile-intro-modal__backdrop"></div>
+      <div class="mobile-intro-modal__dialog">
+        <button
+          type="button"
+          class="mobile-intro-modal__close"
+          aria-label="Close mobile notice"
+          title="Close"
+        >
+          <svg
+            class="mobile-intro-modal__progress"
+            viewBox="0 0 38 38"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <circle
+              class="mobile-intro-modal__track"
+              cx="19"
+              cy="19"
+              r="16.5"
+            />
+            <circle
+              class="mobile-intro-modal__ring"
+              cx="19"
+              cy="19"
+              r="16.5"
+            />
+          </svg>
+          <svg
+            class="mobile-intro-modal__close-icon"
+            viewBox="0 0 14 14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path d="M3.2 3.2L10.8 10.8M10.8 3.2L3.2 10.8" />
+          </svg>
+        </button>
 
-    <noscript>
-      <div style="padding:24px;max-width:680px;margin:24px auto;background:#ffffff;color:#111111;font-family:sans-serif;border-radius:16px;">
-        <h1>Aqua Splash — Interactive 3D Ocean Gallery (PANTONE 14-4812)</h1>
-        <p>
-          Aqua Splash is an interactive 3D WebGL ocean gallery created by Prasad Borade around PANTONE 14-4812 (#85CED1), Color of 2027. Sail with WASD or Arrow keys, boost with Shift or Space, and click any floating card across 463 curated Aqua Splash visual classes to inspect artwork and open-license attribution.
-        </p>
-        <p>
-          JavaScript is disabled in your browser. You can read the full text archive overview at <a href="/ai.html">/ai.html</a>.
+        <span class="mobile-intro-modal__badge" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none" focusable="false">
+            <rect
+              x="5"
+              y="8"
+              width="30"
+              height="20"
+              rx="3"
+              stroke="currentColor"
+              stroke-width="1.8"
+            />
+            <path
+              d="M20 28.5V33M14.5 33h11"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            />
+            <path
+              d="M10 19.4c1.9 0 2.4-2.1 4.3-2.1s2.3 2.1 4.3 2.1 2.4-2.1 4.3-2.1 2.3 2.1 4.3 2.1"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+
+        <p class="mobile-intro-modal__eyebrow">MOBILE EXPERIENCE</p>
+        <h2 id="mobile-intro-title" class="mobile-intro-modal__title">
+          Best Experienced on a Bigger Screen
+        </h2>
+        <p class="mobile-intro-modal__copy">
+          Enjoy Aqua Splash on a laptop or desktop for the full experience — with
+          a wider 3D ocean
         </p>
       </div>
-    </noscript>
+    </div>
 
     <script type="module" src="/src/main.js"></script>
   </body>
