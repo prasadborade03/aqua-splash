@@ -64,6 +64,7 @@ Options:
   -h, --help                 Show this help message and exit
   --dry-run                  Save preview WebPs, manifest.json, and index.html to .cache/dry-run/
   --reset                    Delete old state, shards, cards, and manifest (or .cache/dry-run) before harvesting
+  --clear-blocklist          Also delete state/blocked-ids.json when resetting or starting harvest
   --fill-missing             Keep up to maxPerClass per taxonomy class and harvest missing slots first
   --audit                    Print concise class distribution summary and source breakdown, then exit
   --limit=N                  Maximum number of source candidates to inspect (default: unlimited)
@@ -141,6 +142,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     help: false,
     dryRun: false,
     reset: false,
+    clearBlocklist: false,
     fillMissing: false,
     audit: false,
     syncOnly: false,
@@ -167,6 +169,10 @@ export function parseArgs(argv = process.argv.slice(2)) {
     }
     if (arg === '--reset') {
       options.reset = true;
+      continue;
+    }
+    if (arg === '--clear-blocklist') {
+      options.clearBlocklist = true;
       continue;
     }
     if (arg === '--fill-missing') {
@@ -903,6 +909,8 @@ export async function evaluateAndSaveCandidate({
     existingCount,
     seenSourceIds,
     seenDHashes,
+    blockedIds = new Set(),
+    blockedHashes = [],
     categoryCounts,
     acceptedRecords,
     stats,
@@ -922,7 +930,11 @@ export async function evaluateAndSaveCandidate({
     return false;
   }
 
-  if (!candidate?.sourceId || seenSourceIds.has(candidate.sourceId)) {
+  if (
+    !candidate?.sourceId ||
+    seenSourceIds.has(candidate.sourceId) ||
+    blockedIds.has(candidate.sourceId)
+  ) {
     stats.duplicateRejected += 1;
     return false;
   }
@@ -1004,7 +1016,9 @@ export async function evaluateAndSaveCandidate({
       }
 
       dHash = await computeDHashImpl(analysisBuffer);
-      const isDup = seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash));
+      const isDup =
+        seenDHashes.some((existingHash) => isDuplicateHash(dHash, existingHash)) ||
+        blockedHashes.some((blockedHash) => isDuplicateHash(dHash, blockedHash));
       if (isDup) {
         stats.duplicateRejected += 1;
         onInspectionSuccess?.();
@@ -1589,10 +1603,19 @@ export async function main(argv = process.argv.slice(2)) {
     if (args.dryRun) {
       console.log(`[harvest] --reset: deleting ${DRY_RUN_DIR}...`);
       await rm(DRY_RUN_DIR, { recursive: true, force: true });
+      if (args.clearBlocklist) {
+        console.log(`[harvest] --clear-blocklist: deleting ${dataset.blocklistPath}...`);
+        await rm(dataset.blocklistPath, { force: true });
+      }
     } else {
-      console.log(`[harvest] --reset: deleting old dataset and state in ${dataset.outDir}...`);
-      await dataset.resetDataset();
+      console.log(
+        `[harvest] --reset: deleting old dataset and state in ${dataset.outDir}${args.clearBlocklist ? ' (including blocklist)' : ' (preserving blocklist)'}...`,
+      );
+      await dataset.resetDataset({ clearBlocklist: args.clearBlocklist });
     }
+  } else if (args.clearBlocklist) {
+    console.log(`[harvest] --clear-blocklist: deleting ${dataset.blocklistPath}...`);
+    await rm(dataset.blocklistPath, { force: true });
   }
 
   const { configured: configuredSources, missing: missingEnvKeys } = inspectSourceCredentials(args.sources);
@@ -1689,6 +1712,15 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
 
+  const blocklist = await dataset.loadBlocklist();
+  const blockedIds = new Set(blocklist.blockedIds);
+  const blockedHashes = [...blocklist.blockedHashes];
+  if (blockedIds.size > 0 || blockedHashes.length > 0) {
+    console.log(
+      `[harvest] Loaded blocklist: ${blockedIds.size} blocked ID(s), ${blockedHashes.length} blocked dHash(es).`,
+    );
+  }
+
   const seenSourceIds = new Set(state.seenSourceIds);
   const seenDHashes = [...state.dHashes];
   const acceptedRecords = [];
@@ -1741,6 +1773,8 @@ export async function main(argv = process.argv.slice(2)) {
     existingCount,
     seenSourceIds,
     seenDHashes,
+    blockedIds,
+    blockedHashes,
     categoryCounts,
     acceptedRecords,
     stats,

@@ -5,8 +5,10 @@ export const DEFAULT_SHARD_SIZE = 500;
 export const DEFAULT_DATASET_DIR = './dataset-dist';
 export const DEFAULT_GITHUB_DATA_REPO = 'prasadborade03/aqua-splash-data';
 export const DATASET_STATE_KEY = 'state/harvest-state.json';
+export const BLOCKLIST_KEY = 'state/blocked-ids.json';
 export const MANIFEST_KEY = 'manifest.json';
 export const DEFAULT_LOCAL_STATE_PATH = path.resolve('.cache', 'harvest-state.json');
+export const DEFAULT_BLOCKLIST_PATH = path.resolve(DEFAULT_DATASET_DIR, BLOCKLIST_KEY);
 
 /**
  * Strip trailing slashes from a URL string.
@@ -219,6 +221,86 @@ async function writeJsonFile(filePath, data, pretty = false) {
 export async function loadLocalState(filePath = DEFAULT_LOCAL_STATE_PATH) {
   const parsed = await readJsonIfExists(filePath);
   return parsed ? normalizeState(parsed) : createEmptyState();
+}
+
+/**
+ * Create a fresh empty blocklist payload.
+ * @returns {{ updatedAt: string | null, blockedIds: string[], blockedHashes: string[] }}
+ */
+export function createEmptyBlocklist() {
+  return {
+    updatedAt: null,
+    blockedIds: [],
+    blockedHashes: [],
+  };
+}
+
+/**
+ * Normalize a loaded or partial blocklist object.
+ * @param {object | null | undefined} raw
+ * @returns {{ updatedAt: string | null, blockedIds: string[], blockedHashes: string[] }}
+ */
+export function normalizeBlocklist(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return createEmptyBlocklist();
+  }
+
+  const idSet = new Set(
+    Array.isArray(raw.blockedIds)
+      ? raw.blockedIds.map((id) => String(id).trim()).filter(Boolean)
+      : []
+  );
+
+  const hashSet = new Set(
+    Array.isArray(raw.blockedHashes)
+      ? raw.blockedHashes
+          .map((hash) => String(hash).trim().toLowerCase())
+          .filter((hash) => /^[0-9a-f]{16}$/.test(hash))
+      : []
+  );
+
+  return {
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+    blockedIds: [...idSet],
+    blockedHashes: [...hashSet],
+  };
+}
+
+/**
+ * Resolve a blocklist path from either a file path (`*.json`) or a dataset directory.
+ * @param {string} [targetPath]
+ * @returns {string}
+ */
+function resolveBlocklistPath(targetPath = DEFAULT_BLOCKLIST_PATH) {
+  const resolved = path.resolve(targetPath || DEFAULT_BLOCKLIST_PATH);
+  return resolved.toLowerCase().endsWith('.json')
+    ? resolved
+    : path.join(resolved, BLOCKLIST_KEY);
+}
+
+/**
+ * Load persistent blocklist from `state/blocked-ids.json`, returning an empty blocklist if absent.
+ * @param {string} [targetPath]
+ * @returns {Promise<{ updatedAt: string | null, blockedIds: string[], blockedHashes: string[] }>}
+ */
+export async function loadBlocklist(targetPath = DEFAULT_BLOCKLIST_PATH) {
+  const parsed = await readJsonIfExists(resolveBlocklistPath(targetPath));
+  return parsed ? normalizeBlocklist(parsed) : createEmptyBlocklist();
+}
+
+/**
+ * Save persistent blocklist to `state/blocked-ids.json`.
+ * @param {object} blocklist
+ * @param {string} [targetPath]
+ * @returns {Promise<{ updatedAt: string | null, blockedIds: string[], blockedHashes: string[] }>}
+ */
+export async function saveBlocklist(blocklist, targetPath = DEFAULT_BLOCKLIST_PATH) {
+  const normalized = normalizeBlocklist({
+    ...blocklist,
+    updatedAt: new Date().toISOString(),
+  });
+  await writeJsonFile(resolveBlocklistPath(targetPath), normalized, true);
+  return normalized;
 }
 
 /**
@@ -435,6 +517,7 @@ export function createDatasetStorage(config = {}) {
   const publicBaseUrl = resolvePublicBaseUrl(config);
   const localStatePath = config.localStatePath || DEFAULT_LOCAL_STATE_PATH;
   const datasetStatePath = path.join(outDir, DATASET_STATE_KEY);
+  const blocklistPath = path.join(outDir, BLOCKLIST_KEY);
 
   /**
    * Build asset keys and public jsDelivr/relative URLs for a card's thumb and full WebP assets.
@@ -576,9 +659,12 @@ export function createDatasetStorage(config = {}) {
   /**
    * Delete existing dataset artifacts (`state/harvest-state.json`, `shards/`, `cards/`,
    * `manifest.json`, and local `.cache/harvest-state.json`) so `--reset` starts cleanly.
+   * Preserves `state/blocked-ids.json` unless `clearBlocklist` is explicitly true.
+   * @param {object} [options]
+   * @param {boolean} [options.clearBlocklist=false]
    * @returns {Promise<void>}
    */
-  async function resetDataset() {
+  async function resetDataset({ clearBlocklist = false } = {}) {
     const targets = [
       datasetStatePath,
       path.join(outDir, 'shards'),
@@ -586,7 +672,138 @@ export function createDatasetStorage(config = {}) {
       path.join(outDir, MANIFEST_KEY),
       localStatePath,
     ];
+    if (clearBlocklist) {
+      targets.push(blocklistPath);
+    }
     await Promise.all(targets.map((target) => rm(target, { recursive: true, force: true })));
+  }
+
+  /**
+   * Remove one or more IDs from `state/harvest-state.json`, append their IDs and dHashes
+   * to `state/blocked-ids.json`, delete local WebP assets if present, and rebuild
+   * interleaved shards + `manifest.json`.
+   * @param {string[]} ids
+   * @returns {Promise<{ deletedCount: number, remainingCount: number, blockedCount: number }>}
+   */
+  async function deleteAndBlockEntries(ids = []) {
+    const targetIds = [
+      ...new Set(
+        (Array.isArray(ids) ? ids : [])
+          .map((id) => String(id ?? '').trim())
+          .filter(Boolean)
+      ),
+    ];
+
+    const [rawDatasetState, existingShardRecords, currentBlocklist] = await Promise.all([
+      loadLocalState(datasetStatePath),
+      loadExistingRecords(),
+      loadBlocklist(blocklistPath),
+    ]);
+
+    const state = normalizeState(rawDatasetState);
+    for (const shardRecord of existingShardRecords) {
+      const id = String(shardRecord?.id || shardRecord?.sourceId || '').trim();
+      if (id && !state.records[id]) {
+        state.records[id] = shardRecord;
+      }
+    }
+
+    if (targetIds.length === 0) {
+      const remainingCount = Object.keys(state.records).length;
+      return {
+        deletedCount: 0,
+        remainingCount,
+        blockedCount: currentBlocklist.blockedIds.length,
+      };
+    }
+
+    const targetIdSet = new Set(targetIds);
+    const blockedIdSet = new Set(currentBlocklist.blockedIds);
+    const blockedHashSet = new Set(currentBlocklist.blockedHashes);
+    const thumbRoot = path.resolve(outDir, 'cards', 'thumb');
+    const fullRoot = path.resolve(outDir, 'cards', 'full');
+
+    let deletedCount = 0;
+    const assetDeletes = [];
+
+    for (const id of targetIds) {
+      const record = state.records[id];
+      if (record) {
+        deletedCount += 1;
+        if (record.dHash) {
+          const cleanHash = String(record.dHash).trim().toLowerCase();
+          if (/^[0-9a-f]{16}$/.test(cleanHash)) {
+            blockedHashSet.add(cleanHash);
+          }
+        }
+        delete state.records[id];
+      }
+
+      blockedIdSet.add(id);
+
+      if (!/[\\/\0]/.test(id) && id !== '.' && id !== '..') {
+        const thumbPath = path.resolve(thumbRoot, `${id}.webp`);
+        const fullPath = path.resolve(fullRoot, `${id}.webp`);
+        if (thumbPath.startsWith(`${thumbRoot}${path.sep}`)) {
+          assetDeletes.push(rm(thumbPath, { force: true }));
+        }
+        if (fullPath.startsWith(`${fullRoot}${path.sep}`)) {
+          assetDeletes.push(rm(fullPath, { force: true }));
+        }
+      }
+    }
+
+    const remainingRecords = Object.values(state.records);
+    const remainingIds = [];
+    const remainingHashes = new Set();
+    for (const rec of remainingRecords) {
+      const recId = String(rec?.id || rec?.sourceId || '').trim();
+      if (recId) remainingIds.push(recId);
+      if (rec?.dHash) {
+        remainingHashes.add(String(rec.dHash).trim().toLowerCase());
+      }
+    }
+
+    // Preserve any historical seenSourceIds not explicitly deleted while removing deleted IDs.
+    const nextSeenIds = [
+      ...new Set([
+        ...state.seenSourceIds.filter((id) => !targetIdSet.has(id)),
+        ...remainingIds,
+      ]),
+    ];
+
+    const updatedState = normalizeState({
+      ...state,
+      updatedAt: new Date().toISOString(),
+      seenSourceIds: nextSeenIds,
+      dHashes: [...remainingHashes],
+      records: state.records,
+    });
+
+    const orderedRecords = interleaveRecords(remainingRecords);
+    const [savedBlocklist] = await Promise.all([
+      saveBlocklist(
+        {
+          blockedIds: [...blockedIdSet],
+          blockedHashes: [...blockedHashSet],
+        },
+        blocklistPath
+      ),
+      saveLocalState(updatedState, datasetStatePath),
+      saveLocalState(updatedState, localStatePath),
+      publishCatalog(orderedRecords, {
+        existingRecords: [],
+        mergeExisting: false,
+        interleave: false,
+      }),
+      ...assetDeletes,
+    ]);
+
+    return {
+      deletedCount,
+      remainingCount: remainingRecords.length,
+      blockedCount: savedBlocklist.blockedIds.length,
+    };
   }
 
   /**
@@ -659,6 +876,7 @@ export function createDatasetStorage(config = {}) {
     publicBaseUrl,
     localStatePath,
     datasetStatePath,
+    blocklistPath,
     getCardUrls,
     writeCardWebPs,
     loadExistingManifest,
@@ -669,6 +887,9 @@ export function createDatasetStorage(config = {}) {
     saveLocalState: (state, filePath = localStatePath) => saveLocalState(state, filePath),
     loadDatasetState: () => loadLocalState(datasetStatePath),
     saveDatasetState: (state) => saveLocalState(state, datasetStatePath),
+    loadBlocklist: () => loadBlocklist(blocklistPath),
+    saveBlocklist: (blocklist) => saveBlocklist(blocklist, blocklistPath),
+    deleteAndBlockEntries,
     syncState,
     resetDataset,
     buildShards,

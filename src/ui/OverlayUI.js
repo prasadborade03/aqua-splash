@@ -1,4 +1,8 @@
 import QualityControl from './QualityControl.js';
+import AdminDatasetModal, {
+  hasAdminQueryFlag,
+  isDevEnvironment,
+} from './AdminDatasetModal.js';
 import { renderHighResCardDataUrl } from '../experience/world/cards/ProceduralCardTextures.js';
 import { formatCategoryLabel } from '../services/ImageCatalogService.js';
 
@@ -153,6 +157,43 @@ export default class OverlayUI {
 
     this.experience?.imageCatalog?.on?.('catalog:ready', this._onCatalogReady);
     this.experience?.imageCatalog?.on?.('catalog:updated', this._onCatalogUpdate);
+
+    // Admin Dataset Manager: exposed via HUD pill in DEV, or via ?admin=1 in any build.
+    const isDev = isDevEnvironment();
+    const isAdminQuery = hasAdminQueryFlag();
+    this.adminModal =
+      isDev || isAdminQuery ? new AdminDatasetModal(experience) : null;
+    this.adminTrigger = null;
+    this._adminTopActionsWrap = null;
+    this._onAdminTriggerClick = () => {
+      this.adminModal?.open?.();
+    };
+
+    if (isDev && this.galleryTrigger && typeof document !== 'undefined') {
+      const parent = this.galleryTrigger.parentElement;
+      const adminBtn = document.createElement('button');
+      adminBtn.type = 'button';
+      adminBtn.className = 'admin-trigger';
+      adminBtn.textContent = 'Admin';
+      adminBtn.title = 'Open Admin Dataset Manager';
+      adminBtn.setAttribute('aria-label', 'Open Admin Dataset Manager');
+      adminBtn.addEventListener('click', this._onAdminTriggerClick);
+
+      if (parent) {
+        const actionsWrap = document.createElement('div');
+        actionsWrap.className = 'overlay__top-actions';
+        parent.insertBefore(actionsWrap, this.galleryTrigger);
+        actionsWrap.append(this.galleryTrigger, adminBtn);
+        this._adminTopActionsWrap = actionsWrap;
+      }
+      this.adminTrigger = adminBtn;
+    }
+
+    if (isAdminQuery && this.adminModal) {
+      queueMicrotask(() => {
+        this.adminModal?.open?.();
+      });
+    }
   }
 
   /**
@@ -161,6 +202,9 @@ export default class OverlayUI {
   openGallery() {
     if (!this.galleryModal || this.isGalleryOpen) return;
 
+    if (this.adminModal?.isOpen) {
+      this.adminModal.close();
+    }
     if (this.isModalOpen) {
       this.hideCardModal(false);
     }
@@ -813,12 +857,16 @@ export default class OverlayUI {
    * Sync filters, appended cards, and header counts whenever catalog shards arrive.
    * @private
    */
-  _handleCatalogUpdate() {
+  _handleCatalogUpdate(payload) {
     if (!this.isGalleryOpen) {
       return;
     }
     this._renderGalleryFilters();
-    this._appendMatchingGalleryCards();
+    if (payload?.removedCount > 0) {
+      this._resetAndRenderGalleryGrid();
+    } else {
+      this._appendMatchingGalleryCards();
+    }
     this._updateGalleryHeaderMeta();
   }
 
@@ -896,6 +944,12 @@ export default class OverlayUI {
 
     this._renderedEntryIds.clear();
     this._fallbackDataUrlCache.clear();
+
+    this.adminTrigger?.removeEventListener('click', this._onAdminTriggerClick);
+    this.adminTrigger?.remove?.();
+    this.adminTrigger = null;
+    this.adminModal?.destroy?.();
+    this.adminModal = null;
 
     this.qualityControl?.destroy?.();
     this.qualityControl = null;

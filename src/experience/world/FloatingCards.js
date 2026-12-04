@@ -412,8 +412,10 @@ export default class FloatingCards {
     this._onPointerLeave = this._handlePointerLeave.bind(this);
     this._onPointerCancel = this._handlePointerCancel.bind(this);
     this._onCatalogReady = this._backfillActiveCards.bind(this);
+    this._onCatalogPurged = this._handleCatalogPurged.bind(this);
 
     this.experience.imageCatalog?.on?.('catalog:ready', this._onCatalogReady);
+    this.experience.imageCatalog?.on?.('catalog:purged', this._onCatalogPurged);
 
     if (this.canvas) {
       this.canvas.addEventListener('pointerdown', this._onPointerDown);
@@ -528,6 +530,36 @@ export default class FloatingCards {
       card.applyAspectBundle(this._getAspectBundle(aspect));
     }
     this._flipAnimator?.syncSourceMaterial?.(card);
+  }
+
+  /**
+   * Replace any active floating cards whose catalog entry was purged by the Admin modal.
+   * @param {{ deletedIds?: string[] }} [payload]
+   * @private
+   */
+  _handleCatalogPurged({ deletedIds = [] } = {}) {
+    const idSet = new Set(
+      (Array.isArray(deletedIds) ? deletedIds : []).map((id) => String(id))
+    );
+    if (idSet.size === 0) {
+      return;
+    }
+
+    let clearedAny = false;
+    for (let i = 0; i < POOL_SIZE; i += 1) {
+      const card = this._pool[i];
+      if (!card.active || card.retiring || card.isControlsCard) {
+        continue;
+      }
+      if (card.catalogEntry && idSet.has(String(card.catalogEntry.id))) {
+        card.catalogEntry = null;
+        clearedAny = true;
+      }
+    }
+
+    if (clearedAny) {
+      this._backfillActiveCards();
+    }
   }
 
   /**
@@ -1658,6 +1690,7 @@ export default class FloatingCards {
    */
   destroy() {
     this.experience.imageCatalog?.off?.('catalog:ready', this._onCatalogReady);
+    this.experience.imageCatalog?.off?.('catalog:purged', this._onCatalogPurged);
 
     if (this.canvas) {
       this.canvas.removeEventListener('pointerdown', this._onPointerDown);

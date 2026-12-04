@@ -651,9 +651,11 @@ export default class ImageCatalogService extends EventEmitter {
       return [];
     }
 
-    const shardRef = this._isLocalDevCatalog
-      ? shardMeta.key || shardMeta.url
-      : shardMeta.url || shardMeta.key;
+    const shardRef =
+      this._isLocalDevCatalog ||
+      this._cdnBaseUrl.startsWith('https://raw.githubusercontent.com/')
+        ? shardMeta.key || shardMeta.url
+        : shardMeta.url || shardMeta.key;
     const shardUrl = resolveCdnUrl(shardRef, this._cdnBaseUrl, this._rewriteRemotePrefix);
     if (!shardUrl) {
       return [];
@@ -932,6 +934,143 @@ export default class ImageCatalogService extends EventEmitter {
     } finally {
       this._galleryFetchPromise = null;
     }
+  }
+
+  /**
+   * Immediately remove deleted/blocked entries from the active in-memory catalog,
+   * dispose their cached GPU textures, and notify 3D cards & gallery views.
+   * @param {string[]} ids
+   * @returns {number} Number of removed entries
+   */
+  removeEntriesByIds(ids = []) {
+    const idSet = new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((id) => String(id ?? '').trim())
+        .filter(Boolean)
+    );
+    if (idSet.size === 0) {
+      return 0;
+    }
+
+    const removedUrls = new Set();
+    let removedCount = 0;
+
+    const filterList = (list) => {
+      const kept = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = list[i];
+        if (entry && idSet.has(String(entry.id))) {
+          if (entry.thumbUrl) removedUrls.add(entry.thumbUrl);
+          if (entry.fullUrl) removedUrls.add(entry.fullUrl);
+          removedCount += 1;
+          continue;
+        }
+        kept.push(entry);
+      }
+      return kept;
+    };
+
+    const prevGalleryLen = this._galleryEntries.length;
+    this._cdnDeck = filterList(this._cdnDeck);
+    this._galleryEntries = filterList(this._galleryEntries);
+    if (this.entries !== this._cdnDeck) {
+      this.entries = filterList(this.entries);
+    } else {
+      this.entries = this._cdnDeck;
+    }
+
+    if (this._deckCursor >= this._cdnDeck.length) {
+      this._deckCursor = 0;
+    }
+
+    const galleryRemoved = prevGalleryLen - this._galleryEntries.length;
+    if (this._totalCatalogImages > 0 && galleryRemoved > 0) {
+      this._totalCatalogImages = Math.max(0, this._totalCatalogImages - galleryRemoved);
+    }
+
+    for (const id of idSet) {
+      this._seenIds.delete(id);
+      this._gallerySeenIds.delete(id);
+    }
+
+    for (const url of removedUrls) {
+      this._seenUrls.delete(url);
+      const cached = this._lruCache.get(url);
+      if (cached) {
+        this._lruCache.delete(url);
+        cached.texture?.dispose?.();
+        cached.material?.dispose?.();
+      }
+    }
+
+    if (removedCount > 0 || idSet.size > 0) {
+      this.emit('catalog:purged', {
+        deletedIds: [...idSet],
+      });
+      this.emit('catalog:updated', {
+        addedCount: 0,
+        removedCount: galleryRemoved,
+        totalLoaded: this._galleryEntries.length,
+        hasMore: this.hasMoreGalleryShards(),
+        categories: this.getCategories(),
+      });
+    }
+
+    return removedCount;
+  }
+
+  /**
+   * Reload the catalog manifest and initial shard (e.g. after Admin deletion).
+   * In hosted mode, `preferRawGitHub` reads directly from `raw.githubusercontent.com`
+   * so jsDelivr edge caching cannot re-introduce deleted entries.
+   * @param {object} [options]
+   * @param {boolean} [options.preferRawGitHub=false]
+   * @returns {Promise<void>}
+   */
+  async reloadCatalog({ preferRawGitHub = false } = {}) {
+    if (this._destroyed) {
+      return;
+    }
+
+    this._galleryFetchPromise = null;
+    this._loadAllGalleryPromise = null;
+
+    if (this._isLocalDevCatalog) {
+      const localManifest = await this._fetchJsonWithTimeout(
+        `${LOCAL_DEV_DATASET_BASE}/manifest.json`,
+        { cache: 'no-store' }
+      );
+      if (
+        !this._destroyed &&
+        localManifest &&
+        Array.isArray(localManifest.shards) &&
+        localManifest.shards.length > 0
+      ) {
+        await this._activateManifest(localManifest, LOCAL_DEV_DATASET_BASE);
+      }
+      return;
+    }
+
+    const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
+    const cdnBaseUrl = stripTrailingSlash(env.VITE_CDN_BASE_URL || this._cdnBaseUrl);
+    if (!cdnBaseUrl) {
+      return;
+    }
+
+    if (preferRawGitHub) {
+      const rawBase = toGitHubRawUrl(`${cdnBaseUrl}/manifest.json`)?.replace(
+        /\/manifest\.json$/,
+        ''
+      );
+      if (rawBase) {
+        this._cdnBaseUrl = rawBase;
+        await this._loadShardedManifest(rawBase);
+        return;
+      }
+    }
+
+    this._cdnBaseUrl = cdnBaseUrl;
+    await this._loadShardedManifest(cdnBaseUrl);
   }
 
   /**

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { access, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { isDuplicateHash } from './lib/colorFilter.mjs';
 import {
   createDatasetStorage,
   interleaveRecords,
@@ -159,10 +160,13 @@ async function main() {
   const dataset = createDatasetStorage();
   const outDir = dataset.outDir;
 
-  const [rawDatasetState, existingShardRecords] = await Promise.all([
+  const [rawDatasetState, existingShardRecords, blocklist] = await Promise.all([
     dataset.loadDatasetState(),
     dataset.loadExistingRecords(),
+    dataset.loadBlocklist(),
   ]);
+  const blockedIds = new Set(blocklist.blockedIds);
+  const blockedHashes = blocklist.blockedHashes;
 
   // Preserve all current state records and reconcile any record only in shards.
   const currentState = normalizeState(rawDatasetState);
@@ -204,7 +208,17 @@ async function main() {
     }
 
     const thumbUrl = String(rawLegacy?.thumbUrl || '').trim();
-    if (seenIds.has(id) || (thumbUrl && seenThumbUrls.has(thumbUrl))) {
+    const legacyHash = String(rawLegacy?.dHash || '').trim().toLowerCase();
+    const isHashBlocked =
+      Boolean(legacyHash) &&
+      blockedHashes.some((blockedHash) => isDuplicateHash(legacyHash, blockedHash));
+
+    if (
+      blockedIds.has(id) ||
+      isHashBlocked ||
+      seenIds.has(id) ||
+      (thumbUrl && seenThumbUrls.has(thumbUrl))
+    ) {
       duplicateSkipped += 1;
       continue;
     }
