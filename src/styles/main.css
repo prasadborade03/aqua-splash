@@ -672,6 +672,14 @@ body {
   display: block;
 }
 
+.about-modal__emblem img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
 .about-modal__identity {
   min-width: 0;
   display: flex;
